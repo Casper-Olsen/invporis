@@ -4,7 +4,16 @@ pub enum Asset {
     Crypto(Crypto),
 }
 
-/// FIGI data fetched from `OpenFigi` for the equity.
+#[derive(Debug, Eq, PartialEq, Hash)]
+pub struct Equity {
+    pub isin: String,
+    pub currency: String,
+    pub ticker: String,
+    pub exchange_code: String,
+    pub market_identifier_code: Option<String>,
+}
+
+/// A FIGI match returned by `OpenFigi` for an equity.
 #[derive(Debug, Eq, PartialEq, Hash)]
 pub struct FigiData {
     pub ticker: String,
@@ -21,7 +30,7 @@ pub struct EquityDetails {
 }
 
 #[derive(Debug, Eq, PartialEq, Hash)]
-pub struct Equity {
+pub struct EquityListing {
     pub figi_data: FigiData,
     pub details: EquityDetails,
 }

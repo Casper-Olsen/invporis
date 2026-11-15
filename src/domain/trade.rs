@@ -26,10 +26,14 @@ pub struct EquityTrade {
     pub provider_id: Option<String>,
 }
 
-// TODO: Should we have symbol here (and in hash)?
 impl PartialEq for EquityTrade {
     fn eq(&self, other: &Self) -> bool {
-        self.isin == other.isin && self.price.currency == other.price.currency
+        // Including `symbol` means that the same underlying equity may be treated
+        // as two distinct equities if different providers report different symbols
+        // (e.g. one provider supplies a symbol while another omits it).
+        self.isin == other.isin
+            && self.price.currency == other.price.currency
+            && self.symbol == other.symbol
     }
 }
 
