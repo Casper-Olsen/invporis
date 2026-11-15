@@ -448,7 +448,7 @@ fn equity_from_listings(
         "LN", // London - XLON
         "UN", // New york - XNYS
         "UW", // Nasdaq Global Select Market - XNAS
-        "GY", // Xetra - XETR
+        "GY", // Xetra (Deutsche Börse AG) - XETR
         "GF", // Frankfurt (Deutsche Börse AG) - XFRA
     ];
 
