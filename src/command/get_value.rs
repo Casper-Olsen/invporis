@@ -452,7 +452,7 @@ fn equity_from_listings(
         "GF", // Frankfurt (Deutsche Börse AG) - XFRA
     ];
 
-    assert!(!listings.is_empty());
+    assert_ne!(listings, []);
 
     let allowed_exchanges = HashSet::from(EXCHANGES);
     let allowed_listings = listings
