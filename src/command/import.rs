@@ -121,10 +121,7 @@ pub struct NordnetTrade {
     #[serde(rename = "Værdipapirer")]
     pub security_name: String,
 
-    #[serde(
-        rename = "Totalt antal",
-        deserialize_with = "deserialize_comma_decimal"
-    )]
+    #[serde(rename = "Antal", deserialize_with = "deserialize_comma_decimal")]
     pub quantity: Decimal,
 
     #[serde(rename = "Kurs", deserialize_with = "deserialize_comma_decimal")]
@@ -254,9 +251,18 @@ fn default_saxo_fee_currency() -> String {
     String::from("DKK")
 }
 
+#[derive(Clone, Debug, serde::Deserialize)]
+pub enum SaxoEvent {
+    #[serde(rename = "Buy")]
+    Buy,
+
+    #[serde(rename = "Sell")]
+    Sell,
+}
+
 #[derive(serde::Deserialize)]
 pub struct SaxoTrade {
-    #[serde(rename = "Event", deserialize_with = "deserialize_saxo_event")]
+    #[serde(rename = "Buy/Sell")]
     pub event: SaxoEvent,
 
     #[serde(rename = "Instrument ISIN")]
@@ -326,15 +332,6 @@ impl From<SaxoTrade> for EquityTrade {
     }
 }
 
-#[derive(Clone, Debug, serde::Deserialize)]
-pub enum SaxoEvent {
-    #[serde(rename = "Buy")]
-    Buy,
-
-    #[serde(rename = "Sell")]
-    Sell,
-}
-
 fn import_saxo(file: PathBuf, db: &mut Db) -> Result<(), anyhow::Error> {
     const SAXO_SHEET_NAME: &str = "Trades";
 
@@ -388,27 +385,6 @@ fn data_to_string(data: &calamine::Data) -> Result<String, anyhow::Error> {
         calamine::Data::DateTimeIso(d) | calamine::Data::DurationIso(d) => Ok(d.clone()),
         calamine::Data::Error(e) => Err(anyhow!(e.to_string())),
         calamine::Data::Empty => Ok(String::new()),
-    }
-}
-
-fn deserialize_saxo_event<'de, D>(deserializer: D) -> Result<SaxoEvent, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let s = String::deserialize(deserializer)?;
-
-    let Some(i) = s.find(' ') else {
-        return Err(serde::de::Error::custom(
-            "invalid event format; missing space separator",
-        ));
-    };
-
-    // Expected format like: "Buy 72 @ 166.80 DKK"
-    let event = &s[..i];
-    match event {
-        "Buy" => Ok(SaxoEvent::Buy),
-        "Sell" => Ok(SaxoEvent::Sell),
-        _ => Err(serde::de::Error::custom(String::from("invalid event type"))),
     }
 }
 
