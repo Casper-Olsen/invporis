@@ -475,7 +475,6 @@ fn equity_from_listings(
             currency: single_match.details.currency.clone(),
             ticker: single_match.figi_data.ticker.clone(),
             exchange_code: single_match.figi_data.exchange_code.clone(),
-            market_identifier_code: single_match.details.market_identifier_code.clone(),
         }),
         _ => {
             let mut options = Vec::new();
@@ -523,7 +522,6 @@ fn equity_from_listings(
                 currency: chosen_match.details.currency.clone(),
                 ticker: chosen_match.figi_data.ticker.clone(),
                 exchange_code: chosen_match.figi_data.exchange_code.clone(),
-                market_identifier_code: chosen_match.details.market_identifier_code.clone(),
             })
         }
     }

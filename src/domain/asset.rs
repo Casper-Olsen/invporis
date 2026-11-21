@@ -10,7 +10,6 @@ pub struct Equity {
     pub currency: String,
     pub ticker: String,
     pub exchange_code: String,
-    pub market_identifier_code: Option<String>,
 }
 
 /// A FIGI match returned by `OpenFigi` for an equity.
