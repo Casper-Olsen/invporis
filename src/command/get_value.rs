@@ -22,6 +22,7 @@ use crate::{
 };
 
 const FIGI_API_KEY: &str = "INVPORIS_OPENFIGI_API_KEY";
+const ALPHA_VANTAGE_API_KEY: &str = "ALPHA_VANTAGE_API_KEY";
 
 pub async fn run(db: Db) -> Result<(), anyhow::Error> {
     let figi_api_key = env::var(FIGI_API_KEY).ok();
@@ -52,48 +53,8 @@ pub async fn run(db: Db) -> Result<(), anyhow::Error> {
         ));
     }
 
-    let mut trade_quantities: HashMap<Trade, Decimal> = HashMap::new();
-    for trade in trades {
-        let quantity = match &trade {
-            Trade::Equity(e) => e.quantity,
-            Trade::Crypto(c) => c.quantity,
-        };
-
-        trade_quantities
-            .entry(trade)
-            .or_insert_with(|| dec!(0))
-            .add_assign(quantity);
-    }
-
-    let mut positions: HashMap<Asset, Decimal> = HashMap::new();
-    for trade_quantity in trade_quantities
-        .iter()
-        .filter(|&(_k, &quantity)| quantity > Decimal::ZERO)
-    {
-        let asset = match trade_quantity.0 {
-            Trade::Equity(equity_trade) => {
-                let equity_listings =
-                    equity_listings_from_trade(equity_trade, &instruments.instruments_by_index)?;
-
-                let equity = equity_from_listings(equity_trade, &equity_listings)?;
-                Asset::Equity(equity)
-            }
-            Trade::Crypto(crypto_trade) => Asset::Crypto(Crypto {
-                symbol: crypto_trade.symbol.clone(),
-                currency: crypto_trade.price.currency.clone(),
-            }),
-        };
-
-        positions
-            .entry(asset)
-            .or_insert_with(|| dec!(0))
-            .add_assign(trade_quantity.1);
-    }
-
-    // TODO: For a stock where we have the same ISIN/Currency, but not the same MIC in both,
-    // we need to combine them, because they are the same asset. Currently we have two different
-    // positions.
-    let _total_value = get_total_value(&positions);
+    let open_positions = calculate_open_positions(trades, &instruments)?;
+    let _total_value = get_total_value(&open_positions).await?;
 
     Ok(())
 }
@@ -505,6 +466,7 @@ fn equity_from_listings(
                 return Err(anyhow!("error making a choice"));
             };
 
+            // TODO: Write this better and don't use "expect"
             let chosen_figi = choice
                 .rsplit_once("FIGI: ")
                 .expect("FIGI is expected here")
@@ -528,11 +490,129 @@ fn equity_from_listings(
     }
 }
 
-fn get_total_value(positions: &HashMap<Asset, Decimal>) -> Decimal {
-    for (position, quantity) in positions {
+fn calculate_open_positions(
+    trades: Vec<Trade>,
+    instruments: &InstrumentFetchResult,
+) -> Result<HashMap<Asset, Decimal>, anyhow::Error> {
+    let mut trade_quantities: HashMap<Trade, Decimal> = HashMap::new();
+    for trade in trades {
+        let quantity = match &trade {
+            Trade::Equity(e) => e.quantity,
+            Trade::Crypto(c) => c.quantity,
+        };
+
+        trade_quantities
+            .entry(trade)
+            .or_insert_with(|| dec!(0))
+            .add_assign(quantity);
+    }
+
+    let mut positions: HashMap<Asset, Decimal> = HashMap::new();
+    for trade_quantity in trade_quantities
+        .iter()
+        .filter(|&(_k, &quantity)| quantity > Decimal::ZERO)
+    {
+        let asset = match trade_quantity.0 {
+            Trade::Equity(equity_trade) => {
+                let equity_listings =
+                    equity_listings_from_trade(equity_trade, &instruments.instruments_by_index)?;
+
+                let equity = equity_from_listings(equity_trade, &equity_listings)?;
+                Asset::Equity(equity)
+            }
+            Trade::Crypto(crypto_trade) => Asset::Crypto(Crypto {
+                symbol: crypto_trade.symbol.clone(),
+                currency: crypto_trade.price.currency.clone(),
+            }),
+        };
+
+        positions
+            .entry(asset)
+            .or_insert_with(|| dec!(0))
+            .add_assign(trade_quantity.1);
+    }
+
+    Ok(positions)
+}
+
+// TODO: Remove allow dead_code when we use the fields
+#[allow(dead_code)]
+#[derive(Debug, serde::Deserialize)]
+#[serde(untagged)]
+enum DailyResponse {
+    Data {
+        #[serde(rename = "Time Series (Daily)")]
+        time_series: HashMap<String, DailyBar>,
+    },
+    Error {
+        #[serde(rename = "Error Message")]
+        message: String,
+    },
+    Information {
+        #[serde(rename = "Information")]
+        message: String,
+    },
+    Note {
+        #[serde(rename = "Note")]
+        message: String,
+    },
+}
+
+// TODO: Remove allow dead_code when we use the fields
+#[allow(dead_code)]
+// TODO: Can the API returns errors?
+#[derive(Debug, serde::Deserialize)]
+struct DailyBar {
+    #[serde(rename = "4. close")]
+    close: String,
+}
+
+async fn get_timeseries_daily(
+    _positions: &HashMap<Asset, Decimal>,
+) -> Result<DailyResponse, anyhow::Error> {
+    let retry_policy = ExponentialBackoff::builder().build_with_max_retries(3);
+    let client = ClientBuilder::new(reqwest::Client::new())
+        .with(RetryTransientMiddleware::new_with_policy(retry_policy))
+        .build();
+
+    let api_key = env::var(FIGI_API_KEY).ok();
+
+    // TODO: Handle return of: "Information", "Error" and "Message"
+    let request = client.get("https://www.alphavantage.co/query").query(&[
+        ("function", "TIME_SERIES_DAILY"),
+        ("symbol", "IBM"),
+        ("outputsize", "compact"),
+        ("datatype", "json"),
+        ("apikey", api_key.as_deref().unwrap_or("demo")),
+    ]);
+
+    let response = request.send().await?;
+
+    if !response.status().is_success() {
+        return Err(anyhow!(
+            "failed to get time series from AlphaVantage. Status code: {}",
+            response.status()
+        ));
+    }
+
+    let response: DailyResponse = response
+        .json()
+        .await
+        .context("failed to deserialize the response body as JSON")?;
+
+    Ok(response)
+}
+
+async fn get_total_value(
+    open_positions: &HashMap<Asset, Decimal>,
+) -> Result<Decimal, anyhow::Error> {
+    for (position, quantity) in open_positions {
         println!("{position:?}: {quantity}");
     }
 
+    let time_series = get_timeseries_daily(open_positions).await?;
+    info!("TimeSeries: {time_series:?}");
+
     // TODO: Get current asset prices and calculate total value for portfolio.
-    dec!(0)
+    Ok(dec!(0))
 }
