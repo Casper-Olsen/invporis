@@ -15,7 +15,8 @@ use std::{
 use crate::{
     data::{db::Db, trade_store},
     domain::{
-        asset::{Asset, Crypto, Equity, EquityDetails, EquityListing, FigiData},
+        asset::{Asset, Crypto, Equity},
+        figi::{EquityDetails, EquityListing, FigiData},
         trade::{EquityTrade, Provider as DomainProvider, Trade},
     },
 };
