@@ -567,6 +567,35 @@ struct DailyBar {
     close: String,
 }
 
+/// Maps an `OpenFIGI` ticker + exchange code to an `AlphaVantage` symbol.
+///
+/// `AlphaVantage` uses its own exchange suffixes, which differ from the
+/// Bloomberg exchange codes used by `OpenFIGI`
+/// <https://www.alphavantage.co/documentation>
+// TODO: Remove allow dead_code when the AlphaVantage request uses this mapping
+#[allow(dead_code)]
+fn alphavantage_symbol(ticker: &str, exchange_code: &str) -> Option<String> {
+    match exchange_code.to_ascii_uppercase().as_str() {
+        // New York (XNYS) and Nasdaq (XNAS) have no suffix in AlphaVantage
+        "UN" | "UW" => Some(ticker.to_string()),
+        "LN" => Some(format!("{ticker}.LON")), // London - XLON
+        "GY" => Some(format!("{ticker}.DEX")), // Xetra - XETR
+        "GF" => Some(format!("{ticker}.FRK")), // Frankfurt - XFRA
+        // Verified 2026-11-29: AlphaVantage does not cover the Copenhagen exchange
+        // (XCSE), not even on premium plans (premium adds rate limits/endpoints,
+        // not symbols). Danish stocks only exist as DKK lines on the London exchange
+        // (LSE international order book) under synthetic tickers (e.g. 0QIU.LON =
+        // Novo Nordisk B), which cannot be derived from the Copenhagen ticker.
+        "DC" => None,
+        _ => {
+            log::warn!(
+                "no AlphaVantage suffix for exchange code {exchange_code:?} and ticker {ticker:?}"
+            );
+            None
+        }
+    }
+}
+
 async fn get_timeseries_daily(
     _positions: &HashMap<Asset, Decimal>,
 ) -> Result<DailyResponse, anyhow::Error> {
@@ -575,9 +604,10 @@ async fn get_timeseries_daily(
         .with(RetryTransientMiddleware::new_with_policy(retry_policy))
         .build();
 
-    let api_key = env::var(FIGI_API_KEY).ok();
+    let api_key = env::var(ALPHA_VANTAGE_API_KEY).ok();
 
     // TODO: Handle return of: "Information", "Error" and "Message"
+    // TODO: Don't fall back to "demo" api-key
     let request = client.get("https://www.alphavantage.co/query").query(&[
         ("function", "TIME_SERIES_DAILY"),
         ("symbol", "IBM"),
