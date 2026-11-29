@@ -22,7 +22,7 @@ use crate::{
 };
 
 const FIGI_API_KEY: &str = "INVPORIS_OPENFIGI_API_KEY";
-const ALPHA_VANTAGE_API_KEY: &str = "ALPHA_VANTAGE_API_KEY";
+const ALPHA_VANTAGE_API_KEY: &str = "INVPORIS_ALPHA_VANTAGE_API_KEY";
 
 pub async fn run(db: Db) -> Result<(), anyhow::Error> {
     let figi_api_key = env::var(FIGI_API_KEY).ok();
@@ -596,9 +596,10 @@ fn alphavantage_symbol(ticker: &str, exchange_code: &str) -> Option<String> {
     }
 }
 
+// TODO: Change so this can get equity and crypto. Use digital_currency_daily to get BTC price (use market=USD)
 async fn get_timeseries_daily(
-    _positions: &HashMap<Asset, Decimal>,
-) -> Result<DailyResponse, anyhow::Error> {
+    equity_symbols: impl Iterator<Item = String>,
+) -> Result<Vec<DailyResponse>, anyhow::Error> {
     let retry_policy = ExponentialBackoff::builder().build_with_max_retries(3);
     let client = ClientBuilder::new(reqwest::Client::new())
         .with(RetryTransientMiddleware::new_with_policy(retry_policy))
@@ -606,31 +607,34 @@ async fn get_timeseries_daily(
 
     let api_key = env::var(ALPHA_VANTAGE_API_KEY).ok();
 
-    // TODO: Handle return of: "Information", "Error" and "Message"
-    // TODO: Don't fall back to "demo" api-key
-    let request = client.get("https://www.alphavantage.co/query").query(&[
-        ("function", "TIME_SERIES_DAILY"),
-        ("symbol", "IBM"),
-        ("outputsize", "compact"),
-        ("datatype", "json"),
-        ("apikey", api_key.as_deref().unwrap_or("demo")),
-    ]);
+    let mut responses = Vec::new();
+    for symbol in equity_symbols {
+        // TODO: Handle return of: "Information", "Error" and "Message"
+        // TODO: Don't fall back to "demo" api-key
+        let request = client.get("https://www.alphavantage.co/query").query(&[
+            ("function", "TIME_SERIES_DAILY"),
+            ("symbol", symbol.as_str()),
+            ("outputsize", "compact"),
+            ("datatype", "json"),
+            ("apikey", api_key.as_deref().unwrap_or("demo")),
+        ]);
 
-    let response = request.send().await?;
+        let response = request.send().await?;
+        if !response.status().is_success() {
+            return Err(anyhow!(
+                "failed to get time series from AlphaVantage. Status code: {}",
+                response.status()
+            ));
+        }
 
-    if !response.status().is_success() {
-        return Err(anyhow!(
-            "failed to get time series from AlphaVantage. Status code: {}",
-            response.status()
-        ));
+        let response: DailyResponse = response
+            .json()
+            .await
+            .context("failed to deserialize the response body as JSON")?;
+
+        responses.push(response);
     }
-
-    let response: DailyResponse = response
-        .json()
-        .await
-        .context("failed to deserialize the response body as JSON")?;
-
-    Ok(response)
+    Ok(responses)
 }
 
 async fn get_total_value(
@@ -640,8 +644,12 @@ async fn get_total_value(
         println!("{position:?}: {quantity}");
     }
 
-    let time_series = get_timeseries_daily(open_positions).await?;
-    info!("TimeSeries: {time_series:?}");
+    let equity_symbols = open_positions.keys().filter_map(|asset| match asset {
+        Asset::Equity(e) => alphavantage_symbol(e.ticker.as_str(), e.exchange_code.as_str()),
+        Asset::Crypto(_) => None,
+    });
+
+    let responses = get_timeseries_daily(equity_symbols).await?;
 
     // TODO: Get current asset prices and calculate total value for portfolio.
     Ok(dec!(0))
