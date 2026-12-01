@@ -12,7 +12,9 @@ use std::{
     env,
     ops::AddAssign,
     result::Result,
+    time::Duration,
 };
+use tokio::time::sleep;
 
 use crate::{
     data::{db::Db, trade_store},
@@ -567,7 +569,7 @@ enum DailyResponse {
 enum DigitalDailyResponse {
     Data {
         #[serde(rename = "Time Series (Digital Currency Daily)")]
-        time_series: HashMap<String, DailyBar>,
+        time_series: HashMap<NaiveDate, DailyBar>,
     },
     Error {
         #[serde(rename = "Error Message")]
@@ -607,8 +609,10 @@ fn alphavantage_symbol(ticker: &str, exchange_code: &str) -> Option<String> {
         // New York (XNYS) and Nasdaq (XNAS) have no suffix in AlphaVantage
         "UN" | "UW" => Some(ticker),
         "LN" => Some(format!("{ticker}.LON")), // London - XLON
-        "GY" => Some(format!("{ticker}.DEX")), // Xetra - XETR
-        "GF" => Some(format!("{ticker}.FRK")), // Frankfurt - XFRA
+        // Xetra (GY) and Frankfurt (GF) list the same instruments (same ISIN,
+        // same EUR price), and AlphaVantage's venue coverage is irregular
+        // (e.g. VGLA exists only as .DEX), so use Xetra for both
+        "GY" | "GF" => Some(format!("{ticker}.DEX")),
         // Verified 2026-11-29: AlphaVantage does not cover the Copenhagen exchange
         // (XCSE), not even on premium plans (premium adds rate limits/endpoints,
         // not symbols). Danish stocks only exist as DKK lines on the London exchange
@@ -633,7 +637,7 @@ struct Response {
     close: Decimal,
     date: NaiveDate,
 }
-// TODO: Change so this can get equity and crypto. Use DIGITAL_CURRENCY_DAILY to get BTC price (use market=USD)
+
 // TODO: Better name for this func
 async fn position_close_prices(
     positions: HashMap<Asset, Decimal>,
@@ -646,10 +650,12 @@ async fn position_close_prices(
     let api_key =
         env::var(ALPHA_VANTAGE_API_KEY).context(format!("{ALPHA_VANTAGE_API_KEY} not set"))?;
 
-    println!("Api Key: {api_key:?}");
-
     let mut responses = Vec::new();
     for position in positions {
+        // TODO: Very naive sleep to get around: Please consider spreading out your free API requests more sparingly (1 request per second).
+        sleep(Duration::from_secs(2)).await;
+
+        println!("Before: {position:?}");
         match position.0 {
             Asset::Equity(equity) => {
                 let date_close = get_equity_close(&equity, &alpha_vantage_client, &api_key).await?;
@@ -659,6 +665,7 @@ async fn position_close_prices(
                     close: date_close.1,
                     date: date_close.0,
                 });
+                println!("Equity: {date_close:?}");
             }
             Asset::Crypto(crypto) => {
                 let date_close = get_crypto_close(&crypto, &alpha_vantage_client, &api_key).await?;
@@ -668,6 +675,7 @@ async fn position_close_prices(
                     close: date_close.1,
                     date: date_close.0,
                 });
+                println!("Crypto: {date_close:?}");
             }
         }
     }
@@ -734,12 +742,14 @@ async fn get_crypto_close(
     // TODO: Handle return of: "Information", "Error" and "Message"
     // TODO: Don't fall back to "demo" api-key
 
+    // TODO: Change so this can get equity and crypto. Use DIGITAL_CURRENCY_DAILY to get BTC price (use market=USD)
     let request = alpha_vantage_client
         .get("https://www.alphavantage.co/query")
         .query(&[
             ("function", "DIGITAL_CURRENCY_DAILY"),
             ("symbol", crypto.symbol.as_str()),
-            ("outputsize", "compact"),
+            // TODO: Don't hardcode "USD" here
+            ("market", "USD"),
             ("datatype", "json"),
             ("apikey", api_key),
         ]);
@@ -752,21 +762,21 @@ async fn get_crypto_close(
         ));
     }
 
-    let response: DailyResponse = response
+    let response: DigitalDailyResponse = response
         .json()
         .await
         .context("failed to deserialize the response body as JSON")?;
 
     match response {
-        DailyResponse::Data { time_series } => {
+        DigitalDailyResponse::Data { time_series } => {
             let Some((date, daily)) = time_series.into_iter().next() else {
                 return Err(anyhow!("BETTER ERROR MESSAGE"));
             };
             Ok((date, daily.close))
         }
-        DailyResponse::Error { message } => Err(anyhow!(message)),
-        DailyResponse::Information { message } => Err(anyhow!(message)),
-        DailyResponse::Note { message } => Err(anyhow!(message)),
+        DigitalDailyResponse::Error { message } => Err(anyhow!(message)),
+        DigitalDailyResponse::Information { message } => Err(anyhow!(message)),
+        DigitalDailyResponse::Note { message } => Err(anyhow!(message)),
     }
 }
 
