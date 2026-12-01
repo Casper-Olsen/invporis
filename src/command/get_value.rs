@@ -610,8 +610,8 @@ fn alphavantage_symbol(ticker: &str, exchange_code: &str) -> Option<String> {
         "UN" | "UW" => Some(ticker),
         "LN" => Some(format!("{ticker}.LON")), // London - XLON
         // Xetra (GY) and Frankfurt (GF) list the same instruments (same ISIN,
-        // same EUR price), and AlphaVantage's venue coverage is irregular
-        // (e.g. VGLA exists only as .DEX), so use Xetra for both
+        // same EUR price). Xetra is AlphaVantage's primary German venue; not
+        // every instrument has a Frankfurt line (e.g. VGLA), so use Xetra for both
         "GY" | "GF" => Some(format!("{ticker}.DEX")),
         // Verified 2026-11-29: AlphaVantage does not cover the Copenhagen exchange
         // (XCSE), not even on premium plans (premium adds rate limits/endpoints,
