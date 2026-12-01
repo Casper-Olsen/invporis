@@ -1,4 +1,6 @@
 use anyhow::{Context, Ok, anyhow};
+use chrono::NaiveDate;
+use indexmap::IndexMap;
 use inquire::{Select, error::InquireError};
 use log::{error, info};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
@@ -54,7 +56,7 @@ pub async fn run(db: Db) -> Result<(), anyhow::Error> {
     }
 
     let open_positions = calculate_open_positions(trades, &instruments)?;
-    let _total_value = get_total_value(&open_positions).await?;
+    let _total_value = total_value(open_positions).await?;
 
     Ok(())
 }
@@ -542,6 +544,29 @@ fn calculate_open_positions(
 enum DailyResponse {
     Data {
         #[serde(rename = "Time Series (Daily)")]
+        time_series: IndexMap<NaiveDate, DailyBar>,
+    },
+    Error {
+        #[serde(rename = "Error Message")]
+        message: String,
+    },
+    Information {
+        #[serde(rename = "Information")]
+        message: String,
+    },
+    Note {
+        #[serde(rename = "Note")]
+        message: String,
+    },
+}
+
+// TODO: Remove allow dead_code when we use the fields
+#[allow(dead_code)]
+#[derive(Debug, serde::Deserialize)]
+#[serde(untagged)]
+enum DigitalDailyResponse {
+    Data {
+        #[serde(rename = "Time Series (Digital Currency Daily)")]
         time_series: HashMap<String, DailyBar>,
     },
     Error {
@@ -564,7 +589,7 @@ enum DailyResponse {
 #[derive(Debug, serde::Deserialize)]
 struct DailyBar {
     #[serde(rename = "4. close")]
-    close: String,
+    close: Decimal,
 }
 
 /// Maps an `OpenFIGI` ticker + exchange code to an `AlphaVantage` symbol.
@@ -596,60 +621,127 @@ fn alphavantage_symbol(ticker: &str, exchange_code: &str) -> Option<String> {
     }
 }
 
-// TODO: Change so this can get equity and crypto. Use digital_currency_daily to get BTC price (use market=USD)
-async fn get_timeseries_daily(
-    equity_symbols: impl Iterator<Item = String>,
-) -> Result<Vec<DailyResponse>, anyhow::Error> {
+// TODO: Better name for this struct
+
+#[derive(Debug)]
+struct Response {
+    asset: Asset,
+    quantity: Decimal,
+    close: Decimal,
+    date: NaiveDate,
+}
+// TODO: Change so this can get equity and crypto. Use DIGITAL_CURRENCY_DAILY to get BTC price (use market=USD)
+// TODO: Better name for this func
+async fn position_close_prices(
+    positions: HashMap<Asset, Decimal>,
+) -> Result<Vec<Response>, anyhow::Error> {
     let retry_policy = ExponentialBackoff::builder().build_with_max_retries(3);
-    let client = ClientBuilder::new(reqwest::Client::new())
+    let alpha_vantage_client = ClientBuilder::new(reqwest::Client::new())
         .with(RetryTransientMiddleware::new_with_policy(retry_policy))
         .build();
 
-    let api_key = env::var(ALPHA_VANTAGE_API_KEY).ok();
+    let api_key =
+        env::var(ALPHA_VANTAGE_API_KEY).context(format!("{ALPHA_VANTAGE_API_KEY} not set"))?;
 
     let mut responses = Vec::new();
-    for symbol in equity_symbols {
-        // TODO: Handle return of: "Information", "Error" and "Message"
-        // TODO: Don't fall back to "demo" api-key
-        let request = client.get("https://www.alphavantage.co/query").query(&[
+    for position in positions {
+        match position.0 {
+            Asset::Equity(equity) => {
+                let date_close = get_equity_close(&equity, &alpha_vantage_client, &api_key).await?;
+                responses.push(Response {
+                    asset: Asset::Equity(equity),
+                    quantity: position.1,
+                    close: date_close.1,
+                    date: date_close.0,
+                });
+            }
+            Asset::Crypto(crypto) => {
+                let date_close = get_crypto_close(&crypto, &alpha_vantage_client, &api_key).await?;
+                responses.push(Response {
+                    asset: Asset::Crypto(crypto),
+                    quantity: position.1,
+                    close: date_close.1,
+                    date: date_close.0,
+                });
+            }
+        }
+    }
+
+    Ok(responses)
+}
+
+async fn get_equity_close(
+    equity: &Equity,
+    alpha_vantage_client: &reqwest_middleware::ClientWithMiddleware,
+    api_key: &String,
+) -> Result<(NaiveDate, Decimal), anyhow::Error> {
+    // TODO: Handle return of: "Information", "Error" and "Message"
+    // TODO: Don't fall back to "demo" api-key
+
+    let Some(symbol) = alphavantage_symbol(equity.ticker.as_str(), equity.exchange_code.as_str())
+    else {
+        return Err(anyhow!("implement so we call OEDHD here"));
+    };
+
+    let request = alpha_vantage_client
+        .get("https://www.alphavantage.co/query")
+        .query(&[
             ("function", "TIME_SERIES_DAILY"),
             ("symbol", symbol.as_str()),
             ("outputsize", "compact"),
             ("datatype", "json"),
-            ("apikey", api_key.as_deref().unwrap_or("demo")),
+            ("apikey", api_key),
         ]);
 
-        let response = request.send().await?;
-        if !response.status().is_success() {
-            return Err(anyhow!(
-                "failed to get time series from AlphaVantage. Status code: {}",
-                response.status()
-            ));
-        }
-
-        let response: DailyResponse = response
-            .json()
-            .await
-            .context("failed to deserialize the response body as JSON")?;
-
-        responses.push(response);
+    let response = request.send().await?;
+    if !response.status().is_success() {
+        return Err(anyhow!(
+            "failed to get time series from AlphaVantage. Status code: {}",
+            response.status()
+        ));
     }
-    Ok(responses)
+
+    let response: DailyResponse = response
+        .json()
+        .await
+        .context("failed to deserialize the response body as JSON")?;
+
+    match response {
+        DailyResponse::Data { time_series } => {
+            let Some((date, daily)) = time_series.into_iter().next() else {
+                return Err(anyhow!("BETTER ERROR MESSAGE"));
+            };
+            Ok((date, daily.close))
+        }
+        DailyResponse::Error { message } => todo!(),
+        DailyResponse::Information { message } => todo!(),
+        DailyResponse::Note { message } => todo!(),
+    }
 }
 
-async fn get_total_value(
-    open_positions: &HashMap<Asset, Decimal>,
-) -> Result<Decimal, anyhow::Error> {
-    for (position, quantity) in open_positions {
+async fn get_crypto_close(
+    crypto: &Crypto,
+    alpha_vantage_client: &reqwest_middleware::ClientWithMiddleware,
+    api_key: &String,
+) -> Result<(NaiveDate, Decimal), anyhow::Error> {
+    todo!()
+}
+
+// TODO: Name for this func? Rust way
+async fn total_value(open_positions: HashMap<Asset, Decimal>) -> Result<Decimal, anyhow::Error> {
+    for (position, quantity) in &open_positions {
         println!("{position:?}: {quantity}");
     }
 
-    let equity_symbols = open_positions.keys().filter_map(|asset| match asset {
-        Asset::Equity(e) => alphavantage_symbol(e.ticker.as_str(), e.exchange_code.as_str()),
-        Asset::Crypto(_) => None,
-    });
+    let responses = position_close_prices(open_positions).await?;
 
-    let responses = get_timeseries_daily(equity_symbols).await?;
+    let mut value = dec!(0);
+    for response in responses {
+        println!("{response:?}");
+        value += response.close * response.quantity;
+    }
+
+    println!("Value: {value:?}");
 
     // TODO: Get current asset prices and calculate total value for portfolio.
     Ok(dec!(0))
