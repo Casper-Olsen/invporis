@@ -600,9 +600,12 @@ struct DailyBar {
 // TODO: Remove allow dead_code when the AlphaVantage request uses this mapping
 #[allow(dead_code)]
 fn alphavantage_symbol(ticker: &str, exchange_code: &str) -> Option<String> {
+    // Bloomberg/OpenFIGI write share classes as "BRK/B"; AlphaVantage expects "BRK.B"
+    let ticker = ticker.replace('/', ".");
+
     match exchange_code.to_ascii_uppercase().as_str() {
         // New York (XNYS) and Nasdaq (XNAS) have no suffix in AlphaVantage
-        "UN" | "UW" => Some(ticker.to_string()),
+        "UN" | "UW" => Some(ticker),
         "LN" => Some(format!("{ticker}.LON")), // London - XLON
         "GY" => Some(format!("{ticker}.DEX")), // Xetra - XETR
         "GF" => Some(format!("{ticker}.FRK")), // Frankfurt - XFRA
@@ -643,6 +646,8 @@ async fn position_close_prices(
     let api_key =
         env::var(ALPHA_VANTAGE_API_KEY).context(format!("{ALPHA_VANTAGE_API_KEY} not set"))?;
 
+    println!("Api Key: {api_key:?}");
+
     let mut responses = Vec::new();
     for position in positions {
         match position.0 {
@@ -680,7 +685,9 @@ async fn get_equity_close(
 
     let Some(symbol) = alphavantage_symbol(equity.ticker.as_str(), equity.exchange_code.as_str())
     else {
-        return Err(anyhow!("implement so we call OEDHD here"));
+        // TODO: Implement call to OEDHD here
+        // return Err(anyhow!("implement so we call OEDHD here"));
+        return Ok((NaiveDate::MIN, Decimal::ZERO));
     };
 
     let request = alpha_vantage_client
@@ -713,9 +720,9 @@ async fn get_equity_close(
             };
             Ok((date, daily.close))
         }
-        DailyResponse::Error { message } => todo!(),
-        DailyResponse::Information { message } => todo!(),
-        DailyResponse::Note { message } => todo!(),
+        DailyResponse::Error { message } => Err(anyhow!(message)),
+        DailyResponse::Information { message } => Err(anyhow!(message)),
+        DailyResponse::Note { message } => Err(anyhow!(message)),
     }
 }
 
@@ -724,7 +731,43 @@ async fn get_crypto_close(
     alpha_vantage_client: &reqwest_middleware::ClientWithMiddleware,
     api_key: &String,
 ) -> Result<(NaiveDate, Decimal), anyhow::Error> {
-    todo!()
+    // TODO: Handle return of: "Information", "Error" and "Message"
+    // TODO: Don't fall back to "demo" api-key
+
+    let request = alpha_vantage_client
+        .get("https://www.alphavantage.co/query")
+        .query(&[
+            ("function", "DIGITAL_CURRENCY_DAILY"),
+            ("symbol", crypto.symbol.as_str()),
+            ("outputsize", "compact"),
+            ("datatype", "json"),
+            ("apikey", api_key),
+        ]);
+
+    let response = request.send().await?;
+    if !response.status().is_success() {
+        return Err(anyhow!(
+            "failed to get digital currency from AlphaVantage. Status code: {}",
+            response.status()
+        ));
+    }
+
+    let response: DailyResponse = response
+        .json()
+        .await
+        .context("failed to deserialize the response body as JSON")?;
+
+    match response {
+        DailyResponse::Data { time_series } => {
+            let Some((date, daily)) = time_series.into_iter().next() else {
+                return Err(anyhow!("BETTER ERROR MESSAGE"));
+            };
+            Ok((date, daily.close))
+        }
+        DailyResponse::Error { message } => Err(anyhow!(message)),
+        DailyResponse::Information { message } => Err(anyhow!(message)),
+        DailyResponse::Note { message } => Err(anyhow!(message)),
+    }
 }
 
 // TODO: Name for this func? Rust way
