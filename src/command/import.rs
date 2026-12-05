@@ -322,6 +322,8 @@ impl From<SaxoTrade> for EquityTrade {
                 currency: saxo_trade.price_currency,
             },
             fee: MonetaryAmount {
+                // Saxo reports fees as negative amounts, which is how we store them,
+                // so unlike the other imports we don't negate the fee here.
                 amount: saxo_trade.fee,
                 currency: saxo_trade.fee_currency,
             },

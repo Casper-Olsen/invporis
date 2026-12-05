@@ -23,7 +23,7 @@ pub fn run_for_equity(args: AddEquityArgs, db: &Db) -> Result<(), anyhow::Error>
                 Decimal::zero()
             } else {
                 // We always want the fee as a negative value
-                -args.fee
+                -args.fee.abs()
             },
             currency: args.fee_currency,
         },
@@ -56,7 +56,7 @@ pub fn run_for_crypto(args: AddCryptoArgs, db: &Db) -> Result<(), anyhow::Error>
                 Decimal::zero()
             } else {
                 // We always want the fee as a negative value
-                -args.fee
+                -args.fee.abs()
             },
             currency: args.fee_currency,
         },
