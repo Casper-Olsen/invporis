@@ -537,8 +537,8 @@ fn calculate_open_positions(
 
     let mut positions: HashMap<Asset, Decimal> = HashMap::new();
     for trade_quantity in &trade_quantities {
-        // Closed positions are skipped before choosing the exchange, which would
-        // otherwise prompt the user or fail for a position of zero.
+        // Closed positions are skipped before resolving the listing, which would
+        // otherwise prompt for an exchange or fail for a position of zero.
         if security_quantities[&security_key(trade_quantity.0)] <= Decimal::ZERO {
             continue;
         }

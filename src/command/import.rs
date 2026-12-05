@@ -105,6 +105,8 @@ where
         trades_to_insert.len(),
     );
     if skipped > 0 {
+        // TODO: Warn here instead of only logging at debug level. A changed file
+        // format would otherwise import fewer trades without it being noticed.
         debug!("skipped {skipped} records that could not be deserialized as trades");
     }
     debug!("imported {} new securities", securities_to_insert.len());

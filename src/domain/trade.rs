@@ -26,6 +26,9 @@ pub struct EquityTrade {
     pub provider_id: Option<String>,
 }
 
+// TODO: Remove these impls (here and on CryptoTrade) and use derived equality
+// and an explicit grouping key in get_value instead. Two different trades
+// compare equal here, so comparing trades elsewhere gives wrong results.
 impl PartialEq for EquityTrade {
     fn eq(&self, other: &Self) -> bool {
         // Including `symbol` means that the same underlying equity may be treated
