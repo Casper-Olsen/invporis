@@ -17,7 +17,9 @@ use crate::{
     data::{db::Db, security_store, trade_store},
     domain::{
         security::Security,
-        trade::{CryptoTrade, EquityTrade, MonetaryAmount, Provider as DomainProvider, Trade},
+        trade::{
+            CryptoTrade, EquityTrade, Event, MonetaryAmount, Provider as DomainProvider, Trade,
+        },
     },
 };
 
@@ -162,11 +164,13 @@ impl ImportTrade for NordnetTrade {
 
 impl From<NordnetTrade> for EquityTrade {
     fn from(nordnet_trade: NordnetTrade) -> Self {
+        let event = Event::from(nordnet_trade.event);
+
         Self {
-            event: nordnet_trade.event.into(),
+            event,
             isin: nordnet_trade.isin,
             symbol: None,
-            quantity: nordnet_trade.quantity,
+            quantity: event.signed_quantity(nordnet_trade.quantity),
             price: MonetaryAmount {
                 amount: nordnet_trade.price,
                 currency: nordnet_trade.price_currency,
@@ -312,11 +316,13 @@ impl ImportTrade for SaxoTrade {
 
 impl From<SaxoTrade> for EquityTrade {
     fn from(saxo_trade: SaxoTrade) -> Self {
+        let event = Event::from(saxo_trade.event);
+
         Self {
-            event: saxo_trade.event.into(),
+            event,
             isin: saxo_trade.isin,
             symbol: Some(saxo_trade.symbol),
-            quantity: saxo_trade.quantity,
+            quantity: event.signed_quantity(saxo_trade.quantity),
             price: MonetaryAmount {
                 amount: saxo_trade.price,
                 currency: saxo_trade.price_currency,
@@ -460,10 +466,12 @@ impl ImportTrade for CoinbaseTrade {
 
 impl From<CoinbaseTrade> for CryptoTrade {
     fn from(coinbase_trade: CoinbaseTrade) -> Self {
+        let event = Event::from(coinbase_trade.event);
+
         Self {
-            event: coinbase_trade.event.into(),
+            event,
             symbol: coinbase_trade.symbol,
-            quantity: coinbase_trade.quantity,
+            quantity: event.signed_quantity(coinbase_trade.quantity),
             price: MonetaryAmount {
                 amount: coinbase_trade.price,
                 currency: coinbase_trade.price_currency.clone(),

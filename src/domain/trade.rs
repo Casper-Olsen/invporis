@@ -89,6 +89,15 @@ impl Event {
             Self::Sell => "sell",
         }
     }
+
+    pub fn signed_quantity(self, quantity: Decimal) -> Decimal {
+        // We always want the quantity of a buy to be positive and of a sell to be
+        // negative
+        match self {
+            Self::Buy => quantity.abs(),
+            Self::Sell => -quantity.abs(),
+        }
+    }
 }
 
 impl From<cli::command::Event> for Event {

@@ -53,7 +53,7 @@ pub async fn run(db: Db) -> Result<(), anyhow::Error> {
 
         return Err(anyhow!(
             "could not fetch instruments for {} securities",
-            instruments.instruments_by_index.len()
+            instruments.errors_by_index.len()
         ));
     }
 
@@ -569,7 +569,7 @@ enum DailyResponse {
 enum DigitalDailyResponse {
     Data {
         #[serde(rename = "Time Series (Digital Currency Daily)")]
-        time_series: HashMap<NaiveDate, DailyBar>,
+        time_series: IndexMap<NaiveDate, DailyBar>,
     },
     Error {
         #[serde(rename = "Error Message")]

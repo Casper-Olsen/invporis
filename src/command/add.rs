@@ -8,11 +8,13 @@ use crate::{
 };
 
 pub fn run_for_equity(args: AddEquityArgs, db: &Db) -> Result<(), anyhow::Error> {
+    let event = crate::domain::trade::Event::from(args.event.clone());
+
     let trade = EquityTrade {
-        event: crate::domain::trade::Event::from(args.event.clone()),
+        event,
         isin: args.isin,
         symbol: args.symbol,
-        quantity: args.quantity,
+        quantity: event.signed_quantity(args.quantity),
         price: MonetaryAmount {
             amount: args.price,
             currency: args.price_currency,
@@ -42,10 +44,12 @@ pub fn run_for_equity(args: AddEquityArgs, db: &Db) -> Result<(), anyhow::Error>
 }
 
 pub fn run_for_crypto(args: AddCryptoArgs, db: &Db) -> Result<(), anyhow::Error> {
+    let event = crate::domain::trade::Event::from(args.event.clone());
+
     let trade = CryptoTrade {
-        event: crate::domain::trade::Event::from(args.event.clone()),
+        event,
         symbol: args.symbol,
-        quantity: args.quantity,
+        quantity: event.signed_quantity(args.quantity),
         price: MonetaryAmount {
             amount: args.price,
             currency: args.price_currency,
