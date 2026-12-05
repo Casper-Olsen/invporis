@@ -494,6 +494,20 @@ fn equity_from_listings(
     }
 }
 
+/// Identifies the security of a trade without the symbol, which differs between providers.
+const fn security_key(trade: &Trade) -> (&str, &str) {
+    match trade {
+        Trade::Equity(equity_trade) => (
+            equity_trade.isin.as_str(),
+            equity_trade.price.currency.as_str(),
+        ),
+        Trade::Crypto(crypto_trade) => (
+            crypto_trade.symbol.as_str(),
+            crypto_trade.price.currency.as_str(),
+        ),
+    }
+}
+
 fn calculate_open_positions(
     trades: Vec<Trade>,
     instruments: &InstrumentFetchResult,
@@ -511,11 +525,24 @@ fn calculate_open_positions(
             .add_assign(quantity);
     }
 
+    // A security can be in several groups because providers report different
+    // symbols, so a position is closed only if its groups total zero.
+    let mut security_quantities: HashMap<(&str, &str), Decimal> = HashMap::new();
+    for (trade, quantity) in &trade_quantities {
+        security_quantities
+            .entry(security_key(trade))
+            .or_insert_with(|| dec!(0))
+            .add_assign(*quantity);
+    }
+
     let mut positions: HashMap<Asset, Decimal> = HashMap::new();
-    for trade_quantity in trade_quantities
-        .iter()
-        .filter(|&(_k, &quantity)| quantity > Decimal::ZERO)
-    {
+    for trade_quantity in &trade_quantities {
+        // Closed positions are skipped before choosing the exchange, which would
+        // otherwise prompt the user or fail for a position of zero.
+        if security_quantities[&security_key(trade_quantity.0)] <= Decimal::ZERO {
+            continue;
+        }
+
         let asset = match trade_quantity.0 {
             Trade::Equity(equity_trade) => {
                 let equity_listings =
