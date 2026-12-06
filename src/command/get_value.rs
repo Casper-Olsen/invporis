@@ -5,7 +5,9 @@ use inquire::{Select, error::InquireError};
 use log::{error, info};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
 use reqwest_middleware::ClientBuilder;
-use reqwest_retry::{RetryTransientMiddleware, policies::ExponentialBackoff};
+use reqwest_retry::{
+    RetryTransientMiddleware, Retryable, RetryableStrategy, policies::ExponentialBackoff,
+};
 use rust_decimal::{Decimal, dec};
 use std::{
     collections::{HashMap, HashSet},
@@ -665,8 +667,7 @@ struct Response {
     date: NaiveDate,
 }
 
-// TODO: Better name for this func
-async fn position_close_prices(
+async fn get_asset_closes(
     positions: HashMap<Asset, Decimal>,
 ) -> Result<Vec<Response>, anyhow::Error> {
     let retry_policy = ExponentialBackoff::builder().build_with_max_retries(3);
@@ -678,31 +679,32 @@ async fn position_close_prices(
         env::var(ALPHA_VANTAGE_API_KEY).context(format!("{ALPHA_VANTAGE_API_KEY} not set"))?;
 
     let mut responses = Vec::new();
-    for position in positions {
+    for (asset, quantity) in positions {
         // TODO: Very naive sleep to get around: Please consider spreading out your free API requests more sparingly (1 request per second).
         sleep(Duration::from_secs(2)).await;
 
-        println!("Before: {position:?}");
-        match position.0 {
+        match asset {
             Asset::Equity(equity) => {
-                let date_close = get_equity_close(&equity, &alpha_vantage_client, &api_key).await?;
+                let (date, close) =
+                    get_equity_close(&equity, &alpha_vantage_client, &api_key).await?;
+
                 responses.push(Response {
                     asset: Asset::Equity(equity),
-                    quantity: position.1,
-                    close: date_close.1,
-                    date: date_close.0,
+                    quantity,
+                    close,
+                    date,
                 });
-                println!("Equity: {date_close:?}");
             }
             Asset::Crypto(crypto) => {
-                let date_close = get_crypto_close(&crypto, &alpha_vantage_client, &api_key).await?;
+                let (date, close) =
+                    get_crypto_close(&crypto, &alpha_vantage_client, &api_key).await?;
+
                 responses.push(Response {
                     asset: Asset::Crypto(crypto),
-                    quantity: position.1,
-                    close: date_close.1,
-                    date: date_close.0,
+                    quantity,
+                    close,
+                    date,
                 });
-                println!("Crypto: {date_close:?}");
             }
         }
     }
@@ -713,27 +715,36 @@ async fn position_close_prices(
 async fn get_equity_close(
     equity: &Equity,
     alpha_vantage_client: &reqwest_middleware::ClientWithMiddleware,
-    api_key: &String,
+    api_key: &str,
 ) -> Result<(NaiveDate, Decimal), anyhow::Error> {
     // TODO: Handle return of: "Information", "Error" and "Message"
-    // TODO: Don't fall back to "demo" api-key
 
     let Some(symbol) = alphavantage_symbol(equity.ticker.as_str(), equity.exchange_code.as_str())
     else {
         // TODO: Implement call to OEDHD here
-        // return Err(anyhow!("implement so we call OEDHD here"));
         return Ok((NaiveDate::MIN, Decimal::ZERO));
     };
 
+    let (date, close) = fetch_equity_close(symbol, alpha_vantage_client, api_key).await?;
+    Ok((date, close))
+}
+
+// TODO: Better name
+async fn fetch_equity_close(
+    symbol: String,
+    alpha_vantage_client: &reqwest_middleware::ClientWithMiddleware,
+    api_key: &str,
+) -> Result<(NaiveDate, Decimal), anyhow::Error> {
+    let query = &[
+        ("function", "TIME_SERIES_DAILY"),
+        ("symbol", symbol.as_str()),
+        ("outputsize", "compact"),
+        ("datatype", "json"),
+        ("apikey", api_key),
+    ];
     let request = alpha_vantage_client
         .get("https://www.alphavantage.co/query")
-        .query(&[
-            ("function", "TIME_SERIES_DAILY"),
-            ("symbol", symbol.as_str()),
-            ("outputsize", "compact"),
-            ("datatype", "json"),
-            ("apikey", api_key),
-        ]);
+        .query(query);
 
     let response = request.send().await?;
     if !response.status().is_success() {
@@ -742,6 +753,30 @@ async fn get_equity_close(
             response.status()
         ));
     }
+
+    // Alpha Vantage: only data-returning responses count against the 25/day quota
+    // (one pool per key, all endpoints); throttled/invalid responses are free.
+    // When you hit a rate limit you still get HTTP 200, just no data — instead of
+    // the payload there's an "Information" field. Two variants:
+    //   "Please consider spreading out..." -> fired too fast: wait ~1s and retry
+    //   "We have detected your API key..." -> daily quota spent: stop for today
+
+    // enum AlphaVantageResult {
+    //     /// Data returned
+    //     Success((NaiveDate, Decimal)),
+    //     /// Per-second limit hit, wait ~1s and retry
+    //     ShortBurst(String),
+    //     /// Per-minute limit hit, longer wait before retry
+    //     WindowBurst(String),
+    //     /// Daily quota exhausted
+    //     RateLimited(String),
+    //     /// Demo apikey in use
+    //     DemoKey(String),
+    //     /// Premium plan required
+    //     PremiumEndpoint(String),
+    //     /// Invalid call or missing apikey
+    //     Error(String),
+    // }
 
     let response: DailyResponse = response
         .json()
@@ -764,10 +799,9 @@ async fn get_equity_close(
 async fn get_crypto_close(
     crypto: &Crypto,
     alpha_vantage_client: &reqwest_middleware::ClientWithMiddleware,
-    api_key: &String,
+    api_key: &str,
 ) -> Result<(NaiveDate, Decimal), anyhow::Error> {
     // TODO: Handle return of: "Information", "Error" and "Message"
-    // TODO: Don't fall back to "demo" api-key
 
     // TODO: Change so this can get equity and crypto. Use DIGITAL_CURRENCY_DAILY to get BTC price (use market=USD)
     let request = alpha_vantage_client
@@ -776,7 +810,7 @@ async fn get_crypto_close(
             ("function", "DIGITAL_CURRENCY_DAILY"),
             ("symbol", crypto.symbol.as_str()),
             // TODO: Don't hardcode "USD" here
-            ("market", "USD"),
+            ("market", crypto.currency.as_str()),
             ("datatype", "json"),
             ("apikey", api_key),
         ]);
@@ -813,11 +847,16 @@ async fn total_value(open_positions: HashMap<Asset, Decimal>) -> Result<Decimal,
         println!("{position:?}: {quantity}");
     }
 
-    let responses = position_close_prices(open_positions).await?;
+    let responses = get_asset_closes(open_positions).await?;
 
     let mut value = dec!(0);
     for response in responses {
         println!("{response:?}");
+
+        // TODO: Get exchange rate here for anything that is not DKK
+        // Possibly: https://frankfurter.dev/
+        // https://api.frankfurter.dev/v2/rate/usd/dkk
+        // {"date":"2026-12-06","base":"USD","quote":"DKK","rate":6.9089}
         value += response.close * response.quantity;
     }
 
