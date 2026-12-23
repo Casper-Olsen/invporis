@@ -2,6 +2,7 @@ mod cli;
 mod command;
 mod data;
 mod domain;
+mod integrations;
 
 use clap::Parser;
 

@@ -10,29 +10,43 @@ keywords = ["cli"]
 
 [dependencies]
 anyhow = "1.0.104"
-calamine = { version = "0.36.1", features = ["chrono"] }
-chrono = { version = "0.4.45", features = ["serde"] }
+calamine = { version = "0.40.0", features = ["chrono"] }
+chrono = { version = "0.4.45", default-features = false, features = ["clock", "serde", "std"] }
 clap = { version = "4.6.1", features = ["derive"] }
 colored = "3.1.1"
 csv = "1.4.0"
 directories = "6.0.0"
 encoding_rs = "0.8.35"
-env_logger = "0.11.11"
-inquire = "0.9.4"
+env_logger = { version = "0.11.11", default-features = false, features = ["auto-color"] }
+indexmap = { version = "2.14.2", features = ["serde"] }
+inquire = { version = "0.9.4", default-features = false, features = ["crossterm"] }
 log = "0.4.33"
-reqwest = { version = "0.13.4", features = ["json"] }
-reqwest-middleware = "0.5.2"
-reqwest-retry = "0.9.1"
-rusqlite = { version = "0.40.1", default-features = false, features = ["bundled", "chrono"] }
-rusqlite_migration = "2.6.0"
-rust_decimal = { version = "1.42.1", default-features = false, features = ["macros", "serde-with-str", "serde-with-arbitrary-precision", "std"] }
+reqwest = { version = "0.13.4", default-features = false, features = ["json", "rustls"] }
+reqwest-middleware = { version = "0.5.2", features = ["query"] }
+reqwest-retry = { version = "0.9.1", default-features = false }
+rusqlite = { version = "0.43.0", default-features = false, features = ["bundled", "chrono"] }
+rusqlite_migration = "2.9.0"
+rust_decimal = { version = "1.42.1", default-features = false, features = ["macros", "serde-with-str", "std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.151"
-serde_rusqlite = "0.43.0"
-thiserror = "2.0.18"
-tokio = { version = "1.53.1", features = ["full"] }
+serde_rusqlite = "0.45.0"
+tokio = { version = "1.53.1", features = ["macros", "rt-multi-thread", "time"] }
+
+[lints.rust]
+unsafe_code = "forbid"
 
 [lints.clippy]
-pedantic = "warn"
-nursery = "warn"
-cargo = "warn"
+# priority = -1: groups apply first, so an individual entry below wins on conflict
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+cargo = { level = "warn", priority = -1 }
+
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+panic_in_result_fn = "warn"
+dbg_macro = "warn"
+todo = "warn"
+allow_attributes = "warn"
+allow_attributes_without_reason = "warn"
+ptr_arg = "warn"

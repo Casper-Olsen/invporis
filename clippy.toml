@@ -1,10 +1,16 @@
+# Lint pub items too; this is a binary crate, not a library
+avoid-breaking-exported-api = false
+
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+
 allowed-duplicate-crates = [
-    "hashbrown",
-    "syn",
-    "bitflags",
-    "core-foundation",
     "getrandom",
-    "rand_core",
+    "r-efi",
     "rand",
-    "windows-sys"
+    "rand_chacha",
+    "rand_core",
+    "syn",
+    "windows-link",
+    "windows-sys",
 ]
