@@ -12,7 +12,10 @@ use std::{
 };
 use tokio::time::sleep;
 
-use crate::domain::asset::{Asset, Crypto, Equity};
+use crate::{
+    domain::asset::{Asset, Crypto, Equity},
+    integrations::exchange_rates::{Currency, ExchangeRate},
+};
 
 const ALPHA_VANTAGE_API_KEY: &str = "INVPORIS_ALPHA_VANTAGE_API_KEY";
 
@@ -26,10 +29,12 @@ pub struct PositionClose {
     pub quantity: Decimal,
     pub close: Decimal,
     date: NaiveDate,
+    pub exchange_rate: ExchangeRate,
 }
 
-pub async fn collect_position_closes(
+pub async fn resolve_position_closes(
     positions: HashMap<Asset, Decimal>,
+    exchanges_rates: HashMap<Currency, ExchangeRate>,
 ) -> Result<Vec<PositionClose>, anyhow::Error> {
     let retry_policy = ExponentialBackoff::builder().build_with_max_retries(3);
     let alpha_vantage_client = ClientBuilder::new(reqwest::Client::new())
@@ -49,6 +54,11 @@ pub async fn collect_position_closes(
     for (asset, quantity) in positions {
         match asset {
             Asset::Equity(equity) => {
+                let exchange_rate = exchanges_rates
+                    .get(&Currency::from(equity.currency.clone()))
+                    .cloned()
+                    .ok_or_else(|| anyhow!("missing exchange rate for {}", equity.currency))?;
+
                 let (date, close) = resolve_equity_close(&equity, &api).await?;
 
                 position_closes.push(PositionClose {
@@ -56,9 +66,15 @@ pub async fn collect_position_closes(
                     quantity,
                     close,
                     date,
+                    exchange_rate,
                 });
             }
             Asset::Crypto(crypto) => {
+                let exchange_rate = exchanges_rates
+                    .get(&Currency::from(crypto.currency.clone()))
+                    .cloned()
+                    .ok_or_else(|| anyhow!("missing exchange rate for {}", crypto.currency))?;
+
                 let (date, close) = resolve_crypto_close(&crypto, &api).await?;
 
                 position_closes.push(PositionClose {
@@ -66,6 +82,7 @@ pub async fn collect_position_closes(
                     quantity,
                     close,
                     date,
+                    exchange_rate,
                 });
             }
         }

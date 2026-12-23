@@ -9,7 +9,8 @@ use crate::{
         trade::{CryptoTrade, EquityTrade, Trade},
     },
     integrations::{
-        market_data::collect_position_closes,
+        exchange_rates::{Currency, fetch_exchange_rates},
+        market_data::resolve_position_closes,
         open_figi::{
             FIGI_API_KEY, FigiMapping, InstrumentFetchResult, equity_from_listings,
             equity_listings_from_trade, fetch_instrument_metadata,
@@ -47,7 +48,7 @@ pub async fn run(db: Db) -> Result<(), anyhow::Error> {
     }
 
     let open_positions = calculate_open_positions(&trades, &instruments)?;
-    let _total_value = calculate_portfolio_values(open_positions).await?;
+    let _total_value = calculate_portfolio_value(open_positions).await?;
 
     Ok(())
 }
@@ -204,28 +205,33 @@ fn calculate_open_positions(
     Ok(positions)
 }
 
-async fn calculate_portfolio_values(
+// TODO: Get current asset prices and calculate total value for portfolio.
+async fn calculate_portfolio_value(
     open_positions: HashMap<Asset, Decimal>,
 ) -> Result<Decimal, anyhow::Error> {
     for (position, quantity) in &open_positions {
-        println!("{position:?}: {quantity}");
+        eprintln!("{position:?}: {quantity}");
     }
 
-    let position_closes = collect_position_closes(open_positions).await?;
+    // TODO: Base currency must be configurable. Currenly DKK
+    let exchange_rates = fetch_exchange_rates(
+        Currency::from(String::from("DKK")),
+        open_positions.keys().map(|asset| match asset {
+            Asset::Equity(equity) => equity.currency.clone(),
+            Asset::Crypto(crypto) => crypto.currency.clone(),
+        }),
+    )
+    .await?;
+
+    let position_closes = resolve_position_closes(open_positions, exchange_rates).await?;
 
     let mut value = dec!(0);
     for position_close in position_closes {
-        println!("{position_close:?}");
+        eprintln!("{position_close:?}");
 
-        // TODO: Get exchange rate here for anything that is not DKK
-        // Possibly: https://frankfurter.dev/
-        // https://api.frankfurter.dev/v2/rate/usd/dkk
-        // {"date":"2026-12-06","base":"USD","quote":"DKK","rate":6.9089}
-        value += position_close.close * position_close.quantity;
+        value += position_close.close * position_close.quantity * position_close.exchange_rate.rate;
     }
 
-    println!("Value: {value:?}");
-
-    // TODO: Get current asset prices and calculate total value for portfolio.
-    Ok(dec!(0))
+    eprintln!("Value: {value:?}");
+    Ok(value)
 }
