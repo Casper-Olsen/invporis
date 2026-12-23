@@ -1,13 +1,12 @@
 use chrono::NaiveDate;
 use rust_decimal::Decimal;
-use std::hash::Hash;
 
 use crate::{
     cli,
     command::import::{CoinbaseEvent, NordnetEvent, SaxoEvent},
 };
 
-#[derive(Debug, Eq, PartialEq, Hash)]
+#[derive(Debug)]
 pub enum Trade {
     Equity(EquityTrade),
     Crypto(CryptoTrade),
@@ -26,25 +25,22 @@ pub struct EquityTrade {
     pub provider_id: Option<String>,
 }
 
-impl PartialEq for EquityTrade {
-    fn eq(&self, other: &Self) -> bool {
-        // Including `symbol` means that the same underlying equity may be treated
-        // as two distinct equities if different providers report different symbols
-        // (e.g. one provider supplies a symbol while another omits it).
-        self.isin == other.isin
-            && self.price.currency == other.price.currency
-            && self.symbol == other.symbol
+impl std::fmt::Display for EquityTrade {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{} {} {} @ {} {} (ISIN: {}, date: {}, provider: {})",
+            self.event.as_str(),
+            self.quantity,
+            self.symbol.as_deref().unwrap_or("N/A"),
+            self.price.amount,
+            self.price.currency,
+            self.isin,
+            self.executed_date,
+            self.provider.map_or("N/A", |p| p.as_str()),
+        )
     }
 }
-
-impl Hash for EquityTrade {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.isin.hash(state);
-        self.price.currency.hash(state);
-    }
-}
-
-impl Eq for EquityTrade {}
 
 #[derive(Debug)]
 pub struct CryptoTrade {
@@ -57,21 +53,6 @@ pub struct CryptoTrade {
     pub provider: Option<Provider>,
     pub provider_id: Option<String>,
 }
-
-impl PartialEq for CryptoTrade {
-    fn eq(&self, other: &Self) -> bool {
-        self.symbol == other.symbol && self.price.currency == other.price.currency
-    }
-}
-
-impl Hash for CryptoTrade {
-    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
-        self.symbol.hash(state);
-        self.price.currency.hash(state);
-    }
-}
-
-impl Eq for CryptoTrade {}
 
 #[derive(serde::Deserialize, Clone, Copy, Debug)]
 pub enum Event {
@@ -87,6 +68,15 @@ impl Event {
         match self {
             Self::Buy => "buy",
             Self::Sell => "sell",
+        }
+    }
+
+    pub fn signed_quantity(self, quantity: Decimal) -> Decimal {
+        // We always want the quantity of a buy to be positive and of a sell to be
+        // negative
+        match self {
+            Self::Buy => quantity.abs(),
+            Self::Sell => -quantity.abs(),
         }
     }
 }

@@ -1,27 +1,21 @@
-use anyhow::{Context, Ok, anyhow};
-use inquire::{Select, error::InquireError};
-use log::{error, info};
-use reqwest::header::{ACCEPT, CONTENT_TYPE};
-use reqwest_middleware::ClientBuilder;
-use reqwest_retry::{RetryTransientMiddleware, policies::ExponentialBackoff};
+use anyhow::{Ok, anyhow};
 use rust_decimal::{Decimal, dec};
-use std::{
-    collections::{HashMap, HashSet},
-    env,
-    ops::AddAssign,
-    result::Result,
-};
+use std::{collections::HashMap, env, ops::AddAssign, result::Result};
 
 use crate::{
     data::{db::Db, trade_store},
     domain::{
-        asset::{Asset, Crypto, Equity},
-        figi::{EquityDetails, EquityListing, FigiData},
-        trade::{EquityTrade, Provider as DomainProvider, Trade},
+        asset::{Asset, Crypto},
+        trade::{CryptoTrade, EquityTrade, Trade},
+    },
+    integrations::{
+        market_data::collect_position_closes,
+        open_figi::{
+            FIGI_API_KEY, FigiMapping, InstrumentFetchResult, equity_from_listings,
+            equity_listings_from_trade, fetch_instrument_metadata,
+        },
     },
 };
-
-const FIGI_API_KEY: &str = "INVPORIS_OPENFIGI_API_KEY";
 
 pub async fn run(db: Db) -> Result<(), anyhow::Error> {
     let figi_api_key = env::var(FIGI_API_KEY).ok();
@@ -48,29 +42,146 @@ pub async fn run(db: Db) -> Result<(), anyhow::Error> {
 
         return Err(anyhow!(
             "could not fetch instruments for {} securities",
-            instruments.instruments_by_index.len()
+            instruments.errors_by_index.len()
         ));
     }
 
-    let mut trade_quantities: HashMap<Trade, Decimal> = HashMap::new();
+    let open_positions = calculate_open_positions(&trades, &instruments)?;
+    let _total_value = calculate_portfolio_values(open_positions).await?;
+
+    Ok(())
+}
+
+// For equities, the underlying security is identified by ISIN + currency; the
+// provider-reported symbol is only used when resolving a specific OpenFIGI listing.
+// Omitting `symbol` here therefore lets quantities from trade groups
+// that differ by symbol be summed under one security.
+#[derive(Debug, Eq, PartialEq, Hash)]
+struct SecurityKey<'a> {
+    identifier: &'a str,
+    currency: &'a str,
+}
+
+impl<'a> SecurityKey<'a> {
+    const fn from_trade(trade: &'a Trade) -> Self {
+        match trade {
+            Trade::Equity(equity_trade) => Self {
+                identifier: equity_trade.isin.as_str(),
+                currency: equity_trade.price.currency.as_str(),
+            },
+            Trade::Crypto(crypto_trade) => Self {
+                identifier: crypto_trade.symbol.as_str(),
+                currency: crypto_trade.price.currency.as_str(),
+            },
+        }
+    }
+}
+
+// `symbol` is included because it can carry exchange or market information
+// used when resolving a trade to an instrument. This means the same underlying
+// equity will be treated as two distinct groups if different providers report
+// different symbols (e.g. one supplies a symbol while another omits it).
+#[derive(Debug, Eq, PartialEq, Hash)]
+struct EquityGroupKey<'a> {
+    isin: &'a str,
+    currency: &'a str,
+    symbol: Option<&'a str>,
+}
+
+impl<'a> EquityGroupKey<'a> {
+    fn from_equity_trade(equity_trade: &'a EquityTrade) -> Self {
+        Self {
+            isin: equity_trade.isin.as_str(),
+            currency: equity_trade.price.currency.as_str(),
+            symbol: equity_trade.symbol.as_deref(),
+        }
+    }
+}
+
+#[derive(Debug, Eq, PartialEq, Hash)]
+struct CryptoGroupKey<'a> {
+    symbol: &'a str,
+    price: &'a str,
+}
+
+impl<'a> CryptoGroupKey<'a> {
+    const fn from_crypto_trade(crypto_trade: &'a CryptoTrade) -> Self {
+        Self {
+            symbol: crypto_trade.symbol.as_str(),
+            price: crypto_trade.price.currency.as_str(),
+        }
+    }
+}
+
+#[derive(Debug, Eq, PartialEq, Hash)]
+enum TradeGroupKey<'a> {
+    Equity(EquityGroupKey<'a>),
+    Crypto(CryptoGroupKey<'a>),
+}
+
+impl<'a> TradeGroupKey<'a> {
+    fn from_trade(trade: &'a Trade) -> Self {
+        match trade {
+            Trade::Equity(equity_trade) => {
+                Self::Equity(EquityGroupKey::from_equity_trade(equity_trade))
+            }
+            Trade::Crypto(crypto_trade) => {
+                Self::Crypto(CryptoGroupKey::from_crypto_trade(crypto_trade))
+            }
+        }
+    }
+}
+
+struct TradeGroup<'a> {
+    trade: &'a Trade,
+    quantity: Decimal,
+}
+
+impl AddAssign<Decimal> for TradeGroup<'_> {
+    fn add_assign(&mut self, rhs: Decimal) {
+        self.quantity += rhs;
+    }
+}
+
+fn calculate_open_positions(
+    trades: &[Trade],
+    instruments: &InstrumentFetchResult,
+) -> Result<HashMap<Asset, Decimal>, anyhow::Error> {
+    let mut trade_groups: HashMap<TradeGroupKey, TradeGroup> = HashMap::new();
     for trade in trades {
         let quantity = match &trade {
             Trade::Equity(e) => e.quantity,
             Trade::Crypto(c) => c.quantity,
         };
 
-        trade_quantities
-            .entry(trade)
-            .or_insert_with(|| dec!(0))
+        trade_groups
+            .entry(TradeGroupKey::from_trade(trade))
+            .or_insert_with(|| TradeGroup {
+                trade,
+                quantity: dec!(0),
+            })
             .add_assign(quantity);
     }
 
+    // A security can be in several groups because providers report different
+    // symbols, so a position is closed only if its groups total zero.
+    let mut security_quantities: HashMap<SecurityKey, Decimal> = HashMap::new();
+    for trade_group in &trade_groups {
+        security_quantities
+            .entry(SecurityKey::from_trade(trade_group.1.trade))
+            .or_insert_with(|| dec!(0))
+            .add_assign(trade_group.1.quantity);
+    }
+
     let mut positions: HashMap<Asset, Decimal> = HashMap::new();
-    for trade_quantity in trade_quantities
-        .iter()
-        .filter(|&(_k, &quantity)| quantity > Decimal::ZERO)
-    {
-        let asset = match trade_quantity.0 {
+    for trade_group in &trade_groups {
+        // Closed positions are skipped before resolving the listing, which would
+        // otherwise prompt for an exchange or fail for a position of zero.
+        if security_quantities[&SecurityKey::from_trade(trade_group.1.trade)] <= Decimal::ZERO {
+            continue;
+        }
+
+        let asset = match trade_group.1.trade {
             Trade::Equity(equity_trade) => {
                 let equity_listings =
                     equity_listings_from_trade(equity_trade, &instruments.instruments_by_index)?;
@@ -87,452 +198,34 @@ pub async fn run(db: Db) -> Result<(), anyhow::Error> {
         positions
             .entry(asset)
             .or_insert_with(|| dec!(0))
-            .add_assign(trade_quantity.1);
+            .add_assign(trade_group.1.quantity);
     }
 
-    // TODO: For a stock where we have the same ISIN/Currency, but not the same MIC in both,
-    // we need to combine them, because they are the same asset. Currently we have two different
-    // positions.
-    let _total_value = get_total_value(&positions);
-
-    Ok(())
+    Ok(positions)
 }
 
-#[derive(Debug, Clone, serde::Serialize)]
-struct MappingJob {
-    #[serde(rename = "idType")]
-    id_type: String,
-
-    #[serde(rename = "idValue")]
-    id_value: String,
-
-    #[serde(rename = "currency")]
-    currency: String,
-
-    #[serde(rename = "micCode", skip_serializing_if = "Option::is_none")]
-    mic_code: Option<String>,
-}
-
-#[derive(serde::Deserialize)]
-enum MappingResult {
-    #[serde(rename = "data")]
-    Data(Vec<InstrumentMetadata>),
-
-    #[serde(rename = "error")]
-    Error(String),
-
-    #[serde(rename = "warning")]
-    Warning(String),
-}
-
-// TODO: Remove allow dead_code when we use the fields
-#[allow(dead_code)]
-#[derive(Debug, serde::Deserialize)]
-struct InstrumentMetadata {
-    #[serde(rename = "figi")]
-    figi: String,
-
-    #[serde(rename = "compositeFIGI")]
-    composite_figi: String,
-
-    #[serde(rename = "exchCode")]
-    exchange_code: String,
-
-    #[serde(rename = "ticker")]
-    ticker: String,
-}
-
-struct InstrumentFetchResult {
-    instruments_by_index: HashMap<FigiMapping, Vec<InstrumentMetadata>>,
-    errors_by_index: HashMap<FigiMapping, anyhow::Error>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
-struct FigiMapping {
-    isin: String,
-    currency: String,
-    market_identifier_code: Option<String>,
-}
-
-impl std::fmt::Display for FigiMapping {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            f,
-            "ISIN: {}, Currency: {}, MIC: {}",
-            self.isin,
-            self.currency,
-            self.market_identifier_code.as_deref().unwrap_or("N/A")
-        )
-    }
-}
-
-impl From<MappingJob> for FigiMapping {
-    fn from(mapping_job: MappingJob) -> Self {
-        Self {
-            isin: mapping_job.id_value,
-            currency: mapping_job.currency,
-            market_identifier_code: mapping_job.mic_code,
-        }
-    }
-}
-
-impl EquityTrade {
-    fn to_figi_mapping(&self) -> FigiMapping {
-        let isin = &self.isin;
-
-        let mic = if self.provider == Some(DomainProvider::Saxo) {
-            // Expected format like: "BRKb:xnys"
-            self.symbol
-                .as_ref()
-                .and_then(|s| s.split_once(':'))
-                .map(|(_, mic)| mic.to_owned().to_uppercase())
-        } else {
-            None
-        };
-
-        FigiMapping {
-            isin: isin.clone(),
-            currency: self.price.currency.clone(),
-            market_identifier_code: mic,
-        }
-    }
-}
-
-async fn fetch_instrument_metadata(
-    mut figi_mappings: Vec<FigiMapping>,
-    figi_api_key: Option<String>,
-) -> Result<InstrumentFetchResult, anyhow::Error> {
-    const ID_ISIN: &str = "ID_ISIN";
-    const FIGI_MAX_NO_API_KEY: usize = 10;
-    const FIGI_MAX_WITH_API_KEY: usize = 100;
-
-    let chunk_size = if figi_api_key.is_some() {
-        FIGI_MAX_WITH_API_KEY
-    } else {
-        info!(
-            "no {FIGI_API_KEY} provided. Using unauthenticated rate limit of {FIGI_MAX_NO_API_KEY}"
-        );
-        FIGI_MAX_NO_API_KEY
-    };
-
-    // Deduplicate to prevent redundant requests.
-    figi_mappings.sort_unstable();
-    figi_mappings.dedup_by(|a, b| {
-        a.isin == b.isin
-            && a.currency == b.currency
-            && a.market_identifier_code == b.market_identifier_code
-    });
-
-    // Most jobs are expected to succeed, so preallocate for the expected number
-    // of instrument entries.
-    let mut instruments = HashMap::with_capacity(figi_mappings.len());
-
-    let mut errors = HashMap::new();
-    let mut identifiers_not_found = Vec::new();
-
-    for trades_chunk in figi_mappings.chunks(chunk_size) {
-        let mapping_jobs: Vec<MappingJob> = trades_chunk
-            .iter()
-            .map(|trade| MappingJob {
-                id_type: String::from(ID_ISIN),
-                id_value: trade.isin.clone(),
-                currency: trade.currency.clone(),
-                mic_code: trade.market_identifier_code.clone(),
-            })
-            .collect();
-
-        let res = process_mapping_batch(&mapping_jobs, figi_api_key.as_ref())
-            .await
-            .context("failed to process mapping batch")?;
-
-        instruments.extend(res.instruments);
-        errors.extend(res.errors);
-        identifiers_not_found.extend(res.identifiers_not_found);
-    }
-
-    if !identifiers_not_found.is_empty() {
-        // Retry without the MIC in case that is what prevented OpenFIGI from finding a match
-        for mapping_job in &mut identifiers_not_found {
-            mapping_job.mic_code = None;
-        }
-
-        for mapping_jobs in identifiers_not_found.chunks(chunk_size) {
-            let res = process_mapping_batch(mapping_jobs, figi_api_key.as_ref())
-                .await
-                .context("failed to process mapping batch")?;
-
-            instruments.extend(res.instruments);
-            errors.extend(res.errors);
-            errors.extend(
-                res.identifiers_not_found
-                    .into_iter()
-                    .map(|m| (FigiMapping::from(m), anyhow!("failed to get FIGI"))),
-            );
-        }
-    }
-
-    Ok(InstrumentFetchResult {
-        instruments_by_index: instruments,
-        errors_by_index: errors,
-    })
-}
-
-struct MappingJobResult {
-    instruments: HashMap<FigiMapping, Vec<InstrumentMetadata>>,
-    errors: HashMap<FigiMapping, anyhow::Error>,
-    identifiers_not_found: Vec<MappingJob>,
-}
-
-async fn process_mapping_batch(
-    mapping_jobs: &[MappingJob],
-    figi_api_key: Option<&String>,
-) -> Result<MappingJobResult, anyhow::Error> {
-    let response = post_mapping_jobs(mapping_jobs, figi_api_key).await?;
-
-    if !response.status().is_success() {
-        return Err(anyhow!(
-            "failed to get mappings from OpenFigi. Status code: {}",
-            response.status()
-        ));
-    }
-
-    let mapping_results: Vec<MappingResult> = response
-        .json()
-        .await
-        .context("failed to deserialize the response body as JSON")?;
-
-    if mapping_results.is_empty() {
-        return Err(anyhow!("no mapping results returned for batch"));
-    }
-
-    // Most jobs are expected to succeed, so preallocate for the expected number
-    // of instrument entries.
-    let mut instruments = HashMap::with_capacity(mapping_jobs.len());
-
-    let mut errors = HashMap::new();
-    let mut identifiers_not_found: Vec<MappingJob> = Vec::new();
-
-    // The API preserves request order: the result at `index` corresponds to
-    // `mapping_jobs[index]`.
-    for (index, mapping) in mapping_results.into_iter().enumerate() {
-        const NO_IDENTIFIER_FOUND: &str = "No identifier found.";
-
-        let mapping_job = mapping_jobs[index].clone();
-
-        let metadata = match mapping {
-            MappingResult::Data(data) => data,
-            MappingResult::Error(error) => {
-                errors.insert(
-                    mapping_job.into(),
-                    anyhow!(error).context("failed to get FIGI"),
-                );
-                continue;
-            }
-            MappingResult::Warning(warning) => {
-                if mapping_job.mic_code.is_some() && warning == NO_IDENTIFIER_FOUND {
-                    identifiers_not_found.push(mapping_job);
-                } else {
-                    errors.insert(
-                        mapping_job.into(),
-                        anyhow!(warning).context("failed to get FIGI"),
-                    );
-                }
-
-                continue;
-            }
-        };
-
-        instruments.insert(mapping_job.into(), metadata);
-    }
-
-    Ok(MappingJobResult {
-        instruments,
-        errors,
-        identifiers_not_found,
-    })
-}
-
-async fn post_mapping_jobs(
-    mapping_jobs: &[MappingJob],
-    figi_api_key: Option<&String>,
-) -> Result<reqwest::Response, anyhow::Error> {
-    const OPENFIGI_APIKEY: &str = "X-OPENFIGI-APIKEY";
-    const APPLICATION_JSON: &str = "application/json";
-
-    let retry_policy = ExponentialBackoff::builder().build_with_max_retries(3);
-    let client = ClientBuilder::new(reqwest::Client::new())
-        .with(RetryTransientMiddleware::new_with_policy(retry_policy))
-        .build();
-
-    let mut request = client
-        .post("https://api.openfigi.com/v3/mapping")
-        .header(ACCEPT, APPLICATION_JSON)
-        .header(CONTENT_TYPE, APPLICATION_JSON);
-
-    if let Some(api_key) = figi_api_key {
-        request = request.header(OPENFIGI_APIKEY, api_key);
-    }
-
-    let response = request
-        .body(serde_json::to_vec(mapping_jobs)?)
-        .send()
-        .await?;
-
-    Ok(response)
-}
-
-fn equity_listings_from_trade(
-    trade: &EquityTrade,
-    instruments: &HashMap<FigiMapping, Vec<InstrumentMetadata>>,
-) -> Result<Vec<EquityListing>, anyhow::Error> {
-    let mut mapping = EquityTrade::to_figi_mapping(trade);
-    let metadata = instruments.get(&mapping);
-
-    if let Some(metadata) = metadata {
-        return equity_listings_from_metadata(metadata, &mapping);
-    }
-
-    // No MIC is available, so there is no further mapping we can try.
-    if mapping.market_identifier_code.is_none() {
-        return Err(anyhow!("could not find metadata for {mapping}"));
-    }
-
-    // The trade has a MIC. But no FIGI mapping was found with the ISIN/Currency/MIC combination.
-    // Look up the mapping without the MIC. A mapping should exist.
-    mapping.market_identifier_code = None;
-    let metadata = instruments.get(&mapping);
-
-    if let Some(metadata) = metadata {
-        return equity_listings_from_metadata(metadata, &mapping);
-    }
-
-    Err(anyhow!("could not find metadata"))
-}
-
-impl From<(FigiMapping, &InstrumentMetadata)> for EquityListing {
-    fn from(mapping_metadata: (FigiMapping, &InstrumentMetadata)) -> Self {
-        Self {
-            figi_data: FigiData {
-                ticker: mapping_metadata.1.ticker.clone(),
-                exchange_code: mapping_metadata.1.exchange_code.clone(),
-                figi: mapping_metadata.1.figi.clone(),
-            },
-            details: EquityDetails {
-                isin: mapping_metadata.0.isin,
-                currency: mapping_metadata.0.currency,
-                market_identifier_code: mapping_metadata.0.market_identifier_code,
-            },
-        }
-    }
-}
-
-fn equity_listings_from_metadata(
-    metadata: &[InstrumentMetadata],
-    mapping: &FigiMapping,
-) -> Result<Vec<EquityListing>, anyhow::Error> {
-    assert!(!metadata.is_empty());
-
-    Ok(metadata
-        .iter()
-        .map(|im| EquityListing::from((mapping.clone(), im)))
-        .collect())
-}
-
-fn equity_from_listings(
-    trade: &EquityTrade,
-    listings: &[EquityListing],
-) -> Result<Equity, anyhow::Error> {
-    // https://www.inforeachinc.com/bloomberg-exchange-code-mapping
-    // TODO: Make list configurable
-    const EXCHANGES: [&str; 6] = [
-        "DC", // Copenhagen - XCSE
-        "LN", // London - XLON
-        "UN", // New york - XNYS
-        "UW", // Nasdaq Global Select Market - XNAS
-        "GY", // Xetra (Deutsche Börse AG) - XETR
-        "GF", // Frankfurt (Deutsche Börse AG) - XFRA
-    ];
-
-    assert_ne!(listings, []);
-
-    let allowed_exchanges = HashSet::from(EXCHANGES);
-    let allowed_listings = listings
-        .iter()
-        .filter(|&el| {
-            allowed_exchanges.contains(el.figi_data.exchange_code.to_ascii_uppercase().as_str())
-        })
-        .collect::<Vec<_>>();
-
-    match allowed_listings.as_slice() {
-        [] => {
-            // TODO: Implement Display trait for EquityTrade
-            error!(
-                "no match for {trade:?} in allowed exchanges. Allowed exchanges: {allowed_exchanges:?}"
-            );
-            Err(anyhow!("no matches for {trade:?} in allowed exchanges "))
-        }
-        [single_match] => Ok(Equity {
-            isin: single_match.details.isin.clone(),
-            currency: single_match.details.currency.clone(),
-            ticker: single_match.figi_data.ticker.clone(),
-            exchange_code: single_match.figi_data.exchange_code.clone(),
-        }),
-        _ => {
-            let mut options = Vec::new();
-
-            for listing in &allowed_listings {
-                options.push(format!(
-                    "Ticker: {}, Exchange code: {}, FIGI: {}",
-                    listing.figi_data.ticker,
-                    listing.figi_data.exchange_code,
-                    listing.figi_data.figi,
-                ));
-            }
-
-            // TODO: Improve the UX for selecting between multiple exchanges
-            let answer: Result<String, InquireError> = Select::new(
-                format!(
-                    "Multiple exchanges found for ISIN: {}, Currency: {}. Choose the one to use:",
-                    trade.isin, trade.price.currency
-                )
-                .as_str(),
-                options,
-            )
-            .with_vim_mode(true)
-            .prompt();
-
-            let Result::Ok(choice) = answer else {
-                return Err(anyhow!("error making a choice"));
-            };
-
-            let chosen_figi = choice
-                .rsplit_once("FIGI: ")
-                .expect("FIGI is expected here")
-                .1
-                .trim();
-
-            log::debug!("FIGI: {chosen_figi:?}");
-
-            let chosen_match = allowed_listings
-                .iter()
-                .find(|el| el.figi_data.figi == chosen_figi)
-                .expect("match not found based on FIGI");
-
-            Ok(Equity {
-                isin: chosen_match.details.isin.clone(),
-                currency: chosen_match.details.currency.clone(),
-                ticker: chosen_match.figi_data.ticker.clone(),
-                exchange_code: chosen_match.figi_data.exchange_code.clone(),
-            })
-        }
-    }
-}
-
-fn get_total_value(positions: &HashMap<Asset, Decimal>) -> Decimal {
-    for (position, quantity) in positions {
+async fn calculate_portfolio_values(
+    open_positions: HashMap<Asset, Decimal>,
+) -> Result<Decimal, anyhow::Error> {
+    for (position, quantity) in &open_positions {
         println!("{position:?}: {quantity}");
     }
 
+    let position_closes = collect_position_closes(open_positions).await?;
+
+    let mut value = dec!(0);
+    for position_close in position_closes {
+        println!("{position_close:?}");
+
+        // TODO: Get exchange rate here for anything that is not DKK
+        // Possibly: https://frankfurter.dev/
+        // https://api.frankfurter.dev/v2/rate/usd/dkk
+        // {"date":"2026-12-06","base":"USD","quote":"DKK","rate":6.9089}
+        value += position_close.close * position_close.quantity;
+    }
+
+    println!("Value: {value:?}");
+
     // TODO: Get current asset prices and calculate total value for portfolio.
-    dec!(0)
+    Ok(dec!(0))
 }
