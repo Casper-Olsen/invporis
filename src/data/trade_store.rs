@@ -1,3 +1,4 @@
+use anyhow::anyhow;
 use chrono::NaiveDate;
 use rusqlite::{Transaction, params};
 use rust_decimal::Decimal;
@@ -134,11 +135,15 @@ struct TradeRow {
     pub provider_id: Option<String>,
 }
 
-impl From<TradeRow> for EquityTrade {
-    fn from(trade_row: TradeRow) -> Self {
-        Self {
+impl TryFrom<TradeRow> for EquityTrade {
+    type Error = anyhow::Error;
+
+    fn try_from(trade_row: TradeRow) -> Result<Self, Self::Error> {
+        Ok(Self {
             event: trade_row.event,
-            isin: trade_row.isin.expect("equity trade must have ISIN"),
+            isin: trade_row
+                .isin
+                .ok_or_else(|| anyhow!("equity trade must have ISIN"))?,
             symbol: trade_row.symbol,
             quantity: trade_row.quantity,
             price: MonetaryAmount {
@@ -152,15 +157,19 @@ impl From<TradeRow> for EquityTrade {
             executed_date: trade_row.executed_date,
             provider: trade_row.provider,
             provider_id: trade_row.provider_id,
-        }
+        })
     }
 }
 
-impl From<TradeRow> for CryptoTrade {
-    fn from(trade_row: TradeRow) -> Self {
-        Self {
+impl TryFrom<TradeRow> for CryptoTrade {
+    type Error = anyhow::Error;
+
+    fn try_from(trade_row: TradeRow) -> Result<Self, Self::Error> {
+        Ok(Self {
             event: trade_row.event,
-            symbol: trade_row.symbol.expect("crypto trade must have symbol"),
+            symbol: trade_row
+                .symbol
+                .ok_or_else(|| anyhow!("crypto trade must have symbol"))?,
             quantity: trade_row.quantity,
             price: MonetaryAmount {
                 amount: trade_row.price,
@@ -173,7 +182,7 @@ impl From<TradeRow> for CryptoTrade {
             executed_date: trade_row.executed_date,
             provider: trade_row.provider,
             provider_id: trade_row.provider_id,
-        }
+        })
     }
 }
 
@@ -184,8 +193,8 @@ pub fn list_trades(db: &Db) -> Result<Vec<Trade>, anyhow::Error> {
         .map(|r| {
             let row = r.map_err(anyhow::Error::from)?;
             match row.asset_type {
-                AssetType::Equity => Ok(Trade::Equity(EquityTrade::from(row))),
-                AssetType::Crypto => Ok(Trade::Crypto(CryptoTrade::from(row))),
+                AssetType::Equity => Ok(Trade::Equity(EquityTrade::try_from(row)?)),
+                AssetType::Crypto => Ok(Trade::Crypto(CryptoTrade::try_from(row)?)),
             }
         })
         .collect::<Result<Vec<_>, _>>()

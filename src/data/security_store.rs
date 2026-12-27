@@ -19,16 +19,20 @@ pub fn insert_securities(
     Ok(())
 }
 
-pub fn list_keys(db: &Db) -> Result<HashSet<(String, String)>, anyhow::Error> {
+pub fn list_securities(db: &Db) -> Result<HashSet<Security>, anyhow::Error> {
     let mut statement = db
         .connection
         .prepare("SELECT isin, currency FROM securities")?;
 
-    let trade_iter = statement.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+    let security_iter = statement.query_map([], |row| {
+        Ok(Security {
+            isin: row.get(0)?,
+            name: None,
+            currency: row.get(1)?,
+        })
     })?;
 
-    trade_iter
-        .map(|trade| trade.map_err(anyhow::Error::from))
+    security_iter
+        .map(|security| security.map_err(anyhow::Error::from))
         .collect()
 }

@@ -7,12 +7,9 @@ pub struct Security {
     pub currency: String,
 }
 
-impl Security {
-    pub fn key(&self) -> (String, String) {
-        (self.isin.clone(), self.currency.clone())
-    }
-}
-
+// TODO: Decide how to handle `name` conflicts for the same ISIN + currency.
+// Identity ignores `name`, so the first value wins in a HashSet, and imports
+// skip existing DB keys, meaning a new name cannot fill a NULL/stale value.
 impl PartialEq for Security {
     fn eq(&self, other: &Self) -> bool {
         self.isin == other.isin && self.currency == other.currency
