@@ -1,4 +1,5 @@
 use anyhow::{Ok, anyhow};
+use log::debug;
 use rust_decimal::{Decimal, dec};
 use std::{collections::HashMap, env, ops::AddAssign, result::Result};
 
@@ -8,8 +9,9 @@ use crate::{
         asset::{Asset, Crypto},
         trade::{CryptoTrade, EquityTrade, Trade},
     },
-    integrations::{
-        market_data::collect_position_closes,
+    integration::{
+        exchange_rate::{Currency, fetch_exchange_rates},
+        market_data::resolve_position_closes,
         open_figi::{
             FIGI_API_KEY, FigiMapping, InstrumentFetchResult, equity_from_listings,
             equity_listings_from_trade, fetch_instrument_metadata,
@@ -47,7 +49,7 @@ pub async fn run(db: Db) -> Result<(), anyhow::Error> {
     }
 
     let open_positions = calculate_open_positions(&trades, &instruments)?;
-    let _total_value = calculate_portfolio_values(open_positions).await?;
+    let _total_value = calculate_portfolio_value(open_positions).await?;
 
     Ok(())
 }
@@ -204,28 +206,35 @@ fn calculate_open_positions(
     Ok(positions)
 }
 
-async fn calculate_portfolio_values(
+async fn calculate_portfolio_value(
     open_positions: HashMap<Asset, Decimal>,
 ) -> Result<Decimal, anyhow::Error> {
     for (position, quantity) in &open_positions {
-        println!("{position:?}: {quantity}");
+        debug!("Position: {position:?}. Quantity: {quantity}");
     }
 
-    let position_closes = collect_position_closes(open_positions).await?;
+    // TODO: Targer currency must be configurable. Currenly DKK
+    let target_currency = Currency::from(String::from("DKK"));
+    let exchange_rates = fetch_exchange_rates(
+        &target_currency,
+        open_positions.keys().map(|asset| match asset {
+            Asset::Equity(equity) => Currency::from(equity.currency.clone()),
+            Asset::Crypto(crypto) => Currency::from(crypto.currency.clone()),
+        }),
+    )
+    .await?;
 
-    let mut value = dec!(0);
+    let position_closes = resolve_position_closes(open_positions, exchange_rates).await?;
+
+    let mut total_value = dec!(0);
     for position_close in position_closes {
-        println!("{position_close:?}");
+        let position_value =
+            position_close.close * position_close.quantity * position_close.exchange_rate.rate;
+        total_value += position_value;
 
-        // TODO: Get exchange rate here for anything that is not DKK
-        // Possibly: https://frankfurter.dev/
-        // https://api.frankfurter.dev/v2/rate/usd/dkk
-        // {"date":"2026-12-06","base":"USD","quote":"DKK","rate":6.9089}
-        value += position_close.close * position_close.quantity;
+        debug!("Position: {position_close:?}. Value ({target_currency}): {position_value}");
     }
 
-    println!("Value: {value:?}");
-
-    // TODO: Get current asset prices and calculate total value for portfolio.
-    Ok(dec!(0))
+    debug!("Portfolio value: {total_value}");
+    Ok(total_value)
 }
