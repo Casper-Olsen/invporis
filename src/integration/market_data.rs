@@ -14,7 +14,7 @@ use tokio::time::sleep;
 
 use crate::{
     domain::asset::{Asset, Crypto, Equity},
-    integration::exchange_rates::{Currency, ExchangeRate},
+    integration::exchange_rate::{Currency, ExchangeRate},
 };
 
 const ALPHA_VANTAGE_API_KEY: &str = "INVPORIS_ALPHA_VANTAGE_API_KEY";

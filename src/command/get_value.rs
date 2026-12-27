@@ -10,7 +10,7 @@ use crate::{
         trade::{CryptoTrade, EquityTrade, Trade},
     },
     integration::{
-        exchange_rates::{Currency, fetch_exchange_rates},
+        exchange_rate::{Currency, fetch_exchange_rates},
         market_data::resolve_position_closes,
         open_figi::{
             FIGI_API_KEY, FigiMapping, InstrumentFetchResult, equity_from_listings,
