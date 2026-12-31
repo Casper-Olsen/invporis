@@ -78,6 +78,8 @@ where
             Trade::Crypto(crypto_trade) => &crypto_trade.provider_id,
         };
 
+        // TODO: Handle trades without a provider_id (consider logging a warning)
+        // TODO: Enforce uniqueness in the DB
         // We don't want to insert the same trade multiple times
         if provider_id.as_ref().is_none_or(|id| trades.contains(id)) {
             continue;
@@ -99,15 +101,17 @@ where
 
     transaction.commit()?;
 
-    debug!(
-        "parsed {} trades, imported {} new trades",
-        parsed,
+    eprintln!(
+        "Imported {} new trades and {} new securities ({} records parsed, {} skipped)",
         trades_to_insert.len(),
+        securities_to_insert.len(),
+        parsed,
+        skipped,
     );
+
     if skipped > 0 {
         warn!("skipped {skipped} records that could not be deserialized as trades");
     }
-    debug!("imported {} new securities", securities_to_insert.len());
 
     Ok(())
 }
@@ -129,7 +133,7 @@ pub struct NordnetTrade {
     #[serde(rename = "Kurs", deserialize_with = "deserialize_comma_decimal")]
     pub price: Decimal,
 
-    #[serde(rename = "Indkøbsværdi valuta")]
+    #[serde(rename = "Resultat valuta")]
     pub price_currency: String,
 
     #[serde(

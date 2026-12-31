@@ -1,6 +1,7 @@
 use anyhow::{Ok, anyhow};
 use log::debug;
-use rust_decimal::{Decimal, dec};
+use num_format::{Locale, ToFormattedString};
+use rust_decimal::{Decimal, RoundingStrategy, dec};
 use std::{collections::HashMap, env, ops::AddAssign, result::Result};
 
 use crate::{
@@ -49,7 +50,11 @@ pub async fn run(db: Db) -> Result<(), anyhow::Error> {
     }
 
     let open_positions = calculate_open_positions(&trades, &instruments)?;
-    let _total_value = calculate_portfolio_value(open_positions).await?;
+
+    let total_value = calculate_portfolio_value(open_positions).await?;
+
+    // TODO: Currency (DKK) will be configurable later
+    println!("{}", format_dkk(total_value));
 
     Ok(())
 }
@@ -210,10 +215,10 @@ async fn calculate_portfolio_value(
     open_positions: HashMap<Asset, Decimal>,
 ) -> Result<Decimal, anyhow::Error> {
     for (position, quantity) in &open_positions {
-        debug!("Position: {position:?}. Quantity: {quantity}");
+        debug!("Position: {position}. Quantity: {quantity}");
     }
 
-    // TODO: Targer currency must be configurable. Currenly DKK
+    // TODO: Target currency must be configurable. Currenly DKK
     let target_currency = Currency::from(String::from("DKK"));
     let exchange_rates = fetch_exchange_rates(
         &target_currency,
@@ -232,9 +237,23 @@ async fn calculate_portfolio_value(
             position_close.close * position_close.quantity * position_close.exchange_rate.rate;
         total_value += position_value;
 
-        debug!("Position: {position_close:?}. Value ({target_currency}): {position_value}");
+        debug!("Position: {position_close}. Value ({target_currency}): {position_value}");
     }
 
     debug!("Portfolio value: {total_value}");
     Ok(total_value)
+}
+
+fn format_dkk(value: Decimal) -> String {
+    let rounded = format!(
+        "{:.2}",
+        value.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
+    );
+    let (integer, fraction) = rounded.split_once('.').unwrap_or((rounded.as_str(), "00"));
+    let integer = integer.parse::<u128>().map_or_else(
+        |_| integer.to_owned(),
+        |n| n.to_formatted_string(&Locale::da),
+    );
+
+    format!("{integer},{fraction} DKK")
 }

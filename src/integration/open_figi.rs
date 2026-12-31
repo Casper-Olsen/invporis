@@ -1,4 +1,4 @@
-use anyhow::{Context, Ok, anyhow};
+use anyhow::{Context, anyhow};
 use inquire::{InquireError, Select};
 use log::{error, info};
 use reqwest::header::{ACCEPT, CONTENT_TYPE};
@@ -295,6 +295,7 @@ pub fn equity_from_listings(
         }
         [single_match] => Ok(Equity {
             isin: single_match.details.isin.clone(),
+            figi: single_match.figi_data.figi.clone(),
             currency: single_match.details.currency.clone(),
             ticker: single_match.figi_data.ticker.clone(),
             exchange_code: single_match.figi_data.exchange_code.clone(),
@@ -315,7 +316,7 @@ pub fn equity_from_listings(
             .with_vim_mode(true)
             .prompt();
 
-            let Result::Ok(choice) = answer else {
+            let Ok(choice) = answer else {
                 return Err(anyhow!("error making a choice"));
             };
 
@@ -328,6 +329,7 @@ pub fn equity_from_listings(
 
             Ok(Equity {
                 isin: chosen_match.details.isin.clone(),
+                figi: chosen_match.figi_data.figi.clone(),
                 currency: chosen_match.details.currency.clone(),
                 ticker: chosen_match.figi_data.ticker.clone(),
                 exchange_code: chosen_match.figi_data.exchange_code.clone(),
