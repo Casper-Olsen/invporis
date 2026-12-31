@@ -45,6 +45,7 @@ pub async fn fetch_exchange_rates(
     target_currency: &Currency,
     source_currencies: impl IntoIterator<Item = Currency>,
 ) -> Result<HashMap<Currency, ExchangeRate>, anyhow::Error> {
+    // TODO: Reuse the HTTP client and fetch rates in batches
     let retry_policy = ExponentialBackoff::builder().build_with_max_retries(3);
     let frankfurter_client = ClientBuilder::new(reqwest::Client::new())
         .with(RetryTransientMiddleware::new_with_policy(retry_policy))

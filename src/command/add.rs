@@ -1,4 +1,3 @@
-use colored::Colorize;
 use rust_decimal::{Decimal, prelude::Zero};
 
 use crate::{
@@ -35,10 +34,7 @@ pub fn run_for_equity(args: AddEquityArgs, db: &Db) -> Result<(), anyhow::Error>
 
     trade_store::insert_trade(db, &Trade::Equity(trade))?;
 
-    eprintln!(
-        "Added equity trade with event: {}",
-        args.event.to_string().green()
-    );
+    eprintln!("Added equity trade with event: {}", args.event);
 
     Ok(())
 }
@@ -70,10 +66,7 @@ pub fn run_for_crypto(args: AddCryptoArgs, db: &Db) -> Result<(), anyhow::Error>
 
     trade_store::insert_trade(db, &Trade::Crypto(trade))?;
 
-    eprintln!(
-        "Added crypto trade with event: {}",
-        args.event.to_string().green()
-    );
+    eprintln!("Added crypto trade with event: {}", args.event);
 
     Ok(())
 }

@@ -15,7 +15,8 @@ async fn main() {
     let command = RootCommand::parse();
 
     if let Err(error) = execute(command, DbLocation::Persisted).await {
-        eprintln!("{error:#}");
+        // Print the error with its full cause chain
+        eprintln!("fatal: {error:#}");
         std::process::exit(1);
     }
 }
