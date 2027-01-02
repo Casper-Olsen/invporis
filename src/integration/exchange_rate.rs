@@ -5,6 +5,8 @@ use reqwest_retry::{RetryTransientMiddleware, policies::ExponentialBackoff};
 use rust_decimal::{Decimal, dec};
 use std::collections::HashMap;
 
+use crate::domain::currency::TargetCurrency;
+
 #[expect(dead_code, reason = "All fields will be used later")]
 #[derive(Debug, Clone)]
 pub struct ExchangeRate {
@@ -20,6 +22,18 @@ pub struct Currency(String);
 impl From<String> for Currency {
     fn from(currency: String) -> Self {
         Self(currency)
+    }
+}
+
+impl From<TargetCurrency> for Currency {
+    fn from(currency: TargetCurrency) -> Self {
+        let code = match currency {
+            TargetCurrency::Dkk => "DKK",
+            TargetCurrency::Usd => "USD",
+            TargetCurrency::Eur => "EUR",
+        };
+
+        Self(code.to_owned())
     }
 }
 

@@ -6,9 +6,10 @@ use reqwest_middleware::ClientBuilder;
 use reqwest_retry::{RetryTransientMiddleware, policies::ExponentialBackoff};
 use std::collections::{HashMap, HashSet};
 
-use crate::domain::{asset::Equity, trade::EquityTrade};
-
-pub const FIGI_API_KEY: &str = "INVPORIS_OPENFIGI_API_KEY";
+use crate::{
+    config::OPENFIGI_API_KEY,
+    domain::{asset::Equity, trade::EquityTrade},
+};
 
 /// A FIGI match returned by `OpenFigi` for an equity.
 #[derive(Debug, Eq, PartialEq, Hash)]
@@ -139,7 +140,7 @@ pub async fn fetch_instrument_metadata(
         FIGI_MAX_WITH_API_KEY
     } else {
         info!(
-            "no {FIGI_API_KEY} provided. Using unauthenticated rate limit of {FIGI_MAX_NO_API_KEY}"
+            "no {OPENFIGI_API_KEY} provided. Using unauthenticated rate limit of {FIGI_MAX_NO_API_KEY}"
         );
         FIGI_MAX_NO_API_KEY
     };

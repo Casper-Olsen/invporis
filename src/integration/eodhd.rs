@@ -24,8 +24,6 @@ use crate::{
     integration::market_data_provider::{DailyClose, FetchError, MarketDataProvider},
 };
 
-pub const EODHD_API_KEY: &str = "INVPORIS_EODHD_API_KEY";
-
 const BASE_URL: &str = "https://eodhd.com/api";
 
 pub struct EodhdApi {

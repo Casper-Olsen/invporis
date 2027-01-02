@@ -1,12 +1,14 @@
 mod cli;
 mod command;
+mod config;
 mod data;
 mod domain;
 mod integration;
+mod path;
 
 use clap::Parser;
 
-use crate::{cli::command::RootCommand, data::db::DbLocation};
+use crate::{cli::command::RootCommand, config::Config, data::db::DbLocation};
 
 #[tokio::main(flavor = "multi_thread")]
 async fn main() {
@@ -14,15 +16,26 @@ async fn main() {
 
     let command = RootCommand::parse();
 
-    if let Err(error) = execute(command, DbLocation::Persisted).await {
+    // Use an async block so we can use `?` and still handle all errors in one place
+    let result = async {
+        let config = Config::load()?;
+        execute(command, DbLocation::Persisted, config).await
+    }
+    .await;
+
+    if let Err(error) = result {
         // Print the error with its full cause chain
         eprintln!("fatal: {error:#}");
         std::process::exit(1);
     }
 }
 
-async fn execute(root_command: RootCommand, db_location: DbLocation) -> Result<(), anyhow::Error> {
-    command::execute(root_command, db_location).await
+async fn execute(
+    root_command: RootCommand,
+    db_location: DbLocation,
+    config: Config,
+) -> Result<(), anyhow::Error> {
+    command::execute(root_command, db_location, config).await
 }
 
 #[cfg(test)]
@@ -32,7 +45,9 @@ mod tests {
 
     use crate::{
         cli::command::{AddEquityArgs, Commands, RootCommand},
+        config::Config,
         data::db::DbLocation,
+        domain::currency::TargetCurrency,
         execute,
     };
 
@@ -52,7 +67,17 @@ mod tests {
                 fee: dec!(0),
             }),
         };
-        let res = execute(root_command, DbLocation::InMemory).await;
+        let res = execute(
+            root_command,
+            DbLocation::InMemory,
+            Config {
+                target_currency: TargetCurrency::Dkk,
+                openfigi_api_key: None,
+                alpha_vantage_api_key: None,
+                eodhd_api_key: None,
+            },
+        )
+        .await;
         assert!(res.is_ok());
     }
 }

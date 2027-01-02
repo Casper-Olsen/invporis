@@ -2,26 +2,34 @@ use anyhow::{Ok, anyhow};
 use log::debug;
 use num_format::{Locale, ToFormattedString};
 use rust_decimal::{Decimal, RoundingStrategy, dec};
-use std::{collections::HashMap, env, ops::AddAssign, result::Result};
+use std::{collections::HashMap, ops::AddAssign, result::Result};
 
 use crate::{
+    config::Config,
     data::{db::Db, trade_store},
     domain::{
         asset::{Asset, Crypto},
+        currency::TargetCurrency,
         trade::{CryptoTrade, EquityTrade, Trade},
     },
     integration::{
         exchange_rate::{Currency, fetch_exchange_rates},
         market_data::resolve_position_closes,
         open_figi::{
-            FIGI_API_KEY, FigiMapping, InstrumentFetchResult, equity_from_listings,
-            equity_listings_from_trade, fetch_instrument_metadata,
+            FigiMapping, InstrumentFetchResult, equity_from_listings, equity_listings_from_trade,
+            fetch_instrument_metadata,
         },
     },
 };
 
-pub async fn run(db: Db) -> Result<(), anyhow::Error> {
-    let figi_api_key = env::var(FIGI_API_KEY).ok();
+pub async fn run(db: Db, config: Config) -> Result<(), anyhow::Error> {
+    // We destructure so the API keys are moved into their calls instead of cloned
+    let Config {
+        target_currency,
+        openfigi_api_key,
+        alpha_vantage_api_key,
+        eodhd_api_key,
+    } = config;
 
     let trades = trade_store::list_trades(&db)?;
     if trades.is_empty() {
@@ -36,7 +44,7 @@ pub async fn run(db: Db) -> Result<(), anyhow::Error> {
         })
         .collect();
 
-    let instruments = fetch_instrument_metadata(figi_mappings, figi_api_key).await?;
+    let instruments = fetch_instrument_metadata(figi_mappings, openfigi_api_key).await?;
 
     if !instruments.errors_by_index.is_empty() {
         if instruments.instruments_by_index.is_empty() {
@@ -51,10 +59,15 @@ pub async fn run(db: Db) -> Result<(), anyhow::Error> {
 
     let open_positions = calculate_open_positions(&trades, &instruments)?;
 
-    let total_value = calculate_portfolio_value(open_positions).await?;
+    let total_value = calculate_portfolio_value(
+        open_positions,
+        target_currency,
+        alpha_vantage_api_key,
+        eodhd_api_key,
+    )
+    .await?;
 
-    // TODO: Currency (DKK) will be configurable later
-    println!("{}", format_dkk(total_value));
+    println!("{}", format_currency(total_value, target_currency));
 
     Ok(())
 }
@@ -213,15 +226,17 @@ fn calculate_open_positions(
 
 async fn calculate_portfolio_value(
     open_positions: HashMap<Asset, Decimal>,
+    target_currency: TargetCurrency,
+    alpha_vantage_api_key: Option<String>,
+    eodhd_api_key: Option<String>,
 ) -> Result<Decimal, anyhow::Error> {
     for (position, quantity) in &open_positions {
         debug!("Position: {position}. Quantity: {quantity}");
     }
 
-    // TODO: Target currency must be configurable. Currenly DKK
-    let target_currency = Currency::from(String::from("DKK"));
+    let target = Currency::from(target_currency);
     let exchange_rates = fetch_exchange_rates(
-        &target_currency,
+        &target,
         open_positions.keys().map(|asset| match asset {
             Asset::Equity(equity) => Currency::from(equity.currency.clone()),
             Asset::Crypto(crypto) => Currency::from(crypto.currency.clone()),
@@ -229,7 +244,13 @@ async fn calculate_portfolio_value(
     )
     .await?;
 
-    let position_closes = resolve_position_closes(open_positions, exchange_rates).await?;
+    let position_closes = resolve_position_closes(
+        open_positions,
+        exchange_rates,
+        alpha_vantage_api_key,
+        eodhd_api_key,
+    )
+    .await?;
 
     let mut total_value = dec!(0);
     for position_close in position_closes {
@@ -237,23 +258,29 @@ async fn calculate_portfolio_value(
             position_close.close * position_close.quantity * position_close.exchange_rate.rate;
         total_value += position_value;
 
-        debug!("Position: {position_close}. Value ({target_currency}): {position_value}");
+        debug!("Position: {position_close}. Value ({target}): {position_value}");
     }
 
     debug!("Portfolio value: {total_value}");
     Ok(total_value)
 }
 
-fn format_dkk(value: Decimal) -> String {
+fn format_currency(value: Decimal, currency: TargetCurrency) -> String {
+    // No EU locale, so EUR uses the German one
+    let locale = match currency {
+        TargetCurrency::Dkk => Locale::da,
+        TargetCurrency::Usd => Locale::en,
+        TargetCurrency::Eur => Locale::de,
+    };
+
     let rounded = format!(
         "{:.2}",
         value.round_dp_with_strategy(2, RoundingStrategy::MidpointAwayFromZero)
     );
     let (integer, fraction) = rounded.split_once('.').unwrap_or((rounded.as_str(), "00"));
-    let integer = integer.parse::<u128>().map_or_else(
-        |_| integer.to_owned(),
-        |n| n.to_formatted_string(&Locale::da),
-    );
+    let integer = integer
+        .parse::<u128>()
+        .map_or_else(|_| integer.to_owned(), |n| n.to_formatted_string(&locale));
 
-    format!("{integer},{fraction} DKK")
+    format!("{integer}{}{fraction} {currency}", locale.decimal())
 }

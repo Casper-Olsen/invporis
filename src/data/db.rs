@@ -1,7 +1,7 @@
-use anyhow::anyhow;
-use directories::ProjectDirs;
 use rusqlite::{Connection, Result};
-use std::{fs, path::PathBuf};
+use std::fs;
+
+use crate::path::data_directory;
 
 pub struct Db {
     pub connection: Connection,
@@ -18,7 +18,7 @@ impl Db {
     pub fn open(location: DbLocation) -> Result<Self, anyhow::Error> {
         let connection = match location {
             DbLocation::Persisted => {
-                let data_dir = get_data_directory()?;
+                let data_dir = data_directory()?;
                 fs::create_dir_all(&data_dir)?;
 
                 let db_path = data_dir.join("invporis.db");
@@ -32,10 +32,4 @@ impl Db {
 
         Ok(Self { connection })
     }
-}
-
-fn get_data_directory() -> Result<PathBuf, anyhow::Error> {
-    ProjectDirs::from("io", "casperolsen", "invporis")
-        .map(|p| p.data_dir().to_path_buf())
-        .ok_or_else(|| anyhow!("Could not determine data directory"))
 }
