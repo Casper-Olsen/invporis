@@ -15,8 +15,6 @@ use crate::{
     integration::market_data_provider::{DailyClose, FetchError, MarketDataProvider},
 };
 
-pub const ALPHA_VANTAGE_API_KEY: &str = "INVPORIS_ALPHA_VANTAGE_API_KEY";
-
 // AlphaVantage has a a limit of one request per second with a free Api-key
 const ALPHA_VANTAGE_REQUEST_DELAY_MS: u64 = 1_200;
 

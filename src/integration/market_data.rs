@@ -2,13 +2,14 @@ use anyhow::anyhow;
 use chrono::NaiveDate;
 use log::debug;
 use rust_decimal::Decimal;
-use std::{collections::HashMap, env};
+use std::collections::HashMap;
 
 use crate::{
+    config::{ALPHA_VANTAGE_API_KEY, EODHD_API_KEY},
     domain::asset::Asset,
     integration::{
-        alpha_vantage::{ALPHA_VANTAGE_API_KEY, AlphaVantageApi},
-        eodhd::{EODHD_API_KEY, EodhdApi},
+        alpha_vantage::AlphaVantageApi,
+        eodhd::EodhdApi,
         exchange_rate::{Currency, ExchangeRate},
         market_data_provider::{DailyClose, FetchError, MarketDataProvider},
     },
@@ -143,12 +144,11 @@ impl MarketDataProvider for MarketDataApi {
 pub async fn resolve_position_closes(
     positions: HashMap<Asset, Decimal>,
     exchanges_rates: HashMap<Currency, ExchangeRate>,
+    alpha_vantage_api_key: Option<String>,
+    eodhd_api_key: Option<String>,
 ) -> Result<Vec<PositionClose>, anyhow::Error> {
-    let alpha_vantage_api = env::var(ALPHA_VANTAGE_API_KEY)
-        .ok()
-        .map(AlphaVantageApi::new);
-
-    let eodhd_api = env::var(EODHD_API_KEY).ok().map(EodhdApi::new);
+    let alpha_vantage_api = alpha_vantage_api_key.map(AlphaVantageApi::new);
+    let eodhd_api = eodhd_api_key.map(EodhdApi::new);
 
     let mut api = match (alpha_vantage_api, eodhd_api) {
         (Some(alpha_vantage), Some(eodhd)) => {

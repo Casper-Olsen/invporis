@@ -74,7 +74,8 @@ Calculate the total value of your portfolio:
 invporis get-value
 ```
 
-The total is printed in DKK (currency will be configurable later).
+The total is printed in your target currency (DKK by default) — see
+[Configuration](#configuration).
 
 ### Logging
 
@@ -85,6 +86,25 @@ RUST_LOG=debug invporis import --provider nordnet --file nordnet.csv
 ```
 
 ## Configuration
+
+### Config file
+
+Optional settings are read from `config.toml` in the system config directory:
+
+- Linux: `~/.config/invporis/config.toml`
+- macOS: `~/Library/Application Support/io.casperolsen.invporis/config.toml`
+- Windows: `%APPDATA%\casperolsen\invporis\config\config.toml`
+
+If the file is missing, defaults are used. Example:
+
+```toml
+# Currency used by `get-value` (default: DKK)
+target_currency = "USD"
+```
+
+Supported values: `DKK`, `USD`, `EUR`.
+
+### Environment variables
 
 `get-value` fetches instrument metadata from
 [OpenFIGI](https://www.openfigi.com/) and daily closing prices from
