@@ -44,7 +44,7 @@ impl AlphaVantageApi {
 }
 
 impl MarketDataProvider for AlphaVantageApi {
-    async fn fetch_close(&self, asset: &Asset) -> Result<DailyClose, FetchError> {
+    async fn fetch_close(&mut self, asset: &Asset) -> Result<DailyClose, FetchError> {
         // Retry on rate-limited responses until one comes back that isn't;
         // the next attempt is expected to succeed, so this shouldn't loop
         // more than once.

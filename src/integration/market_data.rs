@@ -39,37 +39,102 @@ impl std::fmt::Display for PositionClose {
     }
 }
 
+#[derive(PartialEq, Clone, Copy)]
+enum ProviderKind {
+    Eodhd,
+    AlphaVantage,
+}
+
+impl ProviderKind {
+    const fn other(self) -> Self {
+        match self {
+            Self::Eodhd => Self::AlphaVantage,
+            Self::AlphaVantage => Self::Eodhd,
+        }
+    }
+}
+
+impl std::fmt::Display for ProviderKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Eodhd => write!(f, "Eodhd"),
+            Self::AlphaVantage => write!(f, "AlphaVantage"),
+        }
+    }
+}
+
+struct ProviderSet {
+    eodhd_api: EodhdApi,
+    alpha_vantage_api: AlphaVantageApi,
+    primary: ProviderKind,
+    active: ProviderKind,
+}
+
 enum MarketDataApi {
-    AlphaVantageApi(AlphaVantageApi),
     EodhdApi(EodhdApi),
-    Both {
-        alpha_vantage: AlphaVantageApi,
-        eodhd: EodhdApi,
-    },
+    AlphaVantageApi(AlphaVantageApi),
+    Both(ProviderSet),
+}
+
+impl MarketDataApi {
+    pub const fn both(
+        eodhd_api: EodhdApi,
+        alpha_vantage_api: AlphaVantageApi,
+        primary: ProviderKind,
+    ) -> Self {
+        Self::Both(ProviderSet {
+            eodhd_api,
+            alpha_vantage_api,
+            primary,
+            active: primary,
+        })
+    }
 }
 
 impl MarketDataProvider for MarketDataApi {
-    async fn fetch_close(&self, asset: &Asset) -> Result<DailyClose, FetchError> {
+    async fn fetch_close(&mut self, asset: &Asset) -> Result<DailyClose, FetchError> {
         match self {
             Self::AlphaVantageApi(alpha_vantage_api) => alpha_vantage_api.fetch_close(asset).await,
             Self::EodhdApi(eodhd_api) => eodhd_api.fetch_close(asset).await,
-            Self::Both {
-                alpha_vantage,
-                eodhd,
-            } => {
-                let daily_close = eodhd.fetch_close(asset).await;
-                if daily_close.is_ok() {
-                    return daily_close;
+            Self::Both(provider_set) => {
+                let err = match provider_set.active {
+                    ProviderKind::Eodhd => match provider_set.eodhd_api.fetch_close(asset).await {
+                        Ok(daily_close) => return Ok(daily_close),
+                        Err(err) => err,
+                    },
+                    ProviderKind::AlphaVantage => {
+                        match provider_set.alpha_vantage_api.fetch_close(asset).await {
+                            Ok(daily_close) => return Ok(daily_close),
+                            Err(err) => err,
+                        }
+                    }
+                };
+
+                if provider_set.primary != provider_set.active {
+                    // Already on the fallback provider and it failed too, so return the error.
+                    return Err(err);
                 }
 
-                debug!(
-                    "EODHD fetch failed for {asset}, falling back to AlphaVantage: {daily_close:?}"
-                );
+                let provider_called = provider_set.active;
+                let fallback = provider_called.other();
 
-                // TODO: Store state here, to make sure we don't keep calling eodhd after the
-                // fallback to AlphaVantage. It depends on the error type though. For example if
-                // it's not found we don't want to permanetly fall back.
-                alpha_vantage.fetch_close(asset).await
+                if err.should_switch_provider() {
+                    provider_set.active = fallback;
+                    debug!(
+                        "{provider_called} fetch failed for {asset}: {err}; switching permanently to {fallback}"
+                    );
+                } else {
+                    debug!(
+                        "{provider_called} fetch failed for {asset}: {err}; trying {fallback} for this asset only"
+                    );
+                }
+
+                match fallback {
+                    ProviderKind::Eodhd => provider_set.eodhd_api.fetch_close(asset).await,
+                    ProviderKind::AlphaVantage => {
+                        provider_set.alpha_vantage_api.fetch_close(asset).await
+                    }
+                }
             }
         }
     }
@@ -85,11 +150,10 @@ pub async fn resolve_position_closes(
 
     let eodhd_api = env::var(EODHD_API_KEY).ok().map(EodhdApi::new);
 
-    let api = match (alpha_vantage_api, eodhd_api) {
-        (Some(alpha_vantage), Some(eodhd)) => MarketDataApi::Both {
-            alpha_vantage,
-            eodhd,
-        },
+    let mut api = match (alpha_vantage_api, eodhd_api) {
+        (Some(alpha_vantage), Some(eodhd)) => {
+            MarketDataApi::both(eodhd, alpha_vantage, ProviderKind::Eodhd)
+        }
         (None, Some(eodhd)) => MarketDataApi::EodhdApi(eodhd),
         (Some(alpha_vantage), None) => MarketDataApi::AlphaVantageApi(alpha_vantage),
         (None, None) => {
