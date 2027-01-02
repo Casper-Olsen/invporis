@@ -12,7 +12,7 @@ pub struct DailyClose {
 }
 
 pub trait MarketDataProvider {
-    async fn fetch_close(&self, asset: &Asset) -> Result<DailyClose, FetchError>;
+    async fn fetch_close(&mut self, asset: &Asset) -> Result<DailyClose, FetchError>;
 }
 
 #[derive(Debug)]
@@ -23,14 +23,19 @@ pub enum FetchError {
     Other(anyhow::Error),
 }
 
+impl FetchError {
+    pub const fn should_switch_provider(&self) -> bool {
+        matches!(self, Self::QuotaExhausted(_) | Self::Other(_))
+    }
+}
+
 impl fmt::Display for FetchError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::NotFound(reason) => write!(f, "asset not found: {reason}"),
             Self::NotSupported(reason) => write!(f, "asset not supported: {reason}"),
             Self::QuotaExhausted(reason) => write!(f, "quota exhausted: {reason}"),
-            // TODO: Better word here than "provider"
-            Self::Other(err) => write!(f, "provider error: {err}"),
+            Self::Other(err) => write!(f, "market data error: {err}"),
         }
     }
 }

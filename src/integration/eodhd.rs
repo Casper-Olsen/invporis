@@ -46,7 +46,7 @@ impl EodhdApi {
 }
 
 impl MarketDataProvider for EodhdApi {
-    async fn fetch_close(&self, asset: &Asset) -> Result<DailyClose, FetchError> {
+    async fn fetch_close(&mut self, asset: &Asset) -> Result<DailyClose, FetchError> {
         // Get asset based on ISIN
         // If multiple returned, pick the one based on the figi we have
         // Then get the closing price
